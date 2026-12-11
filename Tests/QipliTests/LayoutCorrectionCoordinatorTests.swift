@@ -54,6 +54,13 @@ private final class FakeNativeCorrection: LayoutCorrectionTransport {
     var prepared = 0, copies = 0, finishes = 0
     var pastes: [String] = []
     var replays: [(Int, String, String)] = []
+    var confirmation: CorrectionPasteConfirmation = .confirmed
+    var confirmations = 0
+    func confirmPaste(pid: pid_t, isFresh: () -> Bool) async throws -> CorrectionPasteConfirmation {
+        guard isFresh() else { throw CorrectionAXError.stale }
+        confirmations += 1
+        return confirmation
+    }
     func setTrace(_ trace: CorrectionDiagnosticTrace?) {}
     func prepare(pid: pid_t) async throws -> Bool? {
         mutationBegan = false; prepared += 1; onPrepare?()
@@ -245,6 +252,29 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
         XCTAssertEqual(native.copies, 1)
     }
 
+    func testMixedSelectionIsSwappedBothWaysAndCyclesBackToTheSeed() async {
+        let native = FakeNativeCorrection()
+        native.selectionEmpty = false; native.copied = "a y"
+        let other = CorrectionPhysicalKey(keyCode: 1, level: 0)
+        let pair = [CorrectionSource(id: "A", name: "A", isCurrent: true, keyMap: [key: "a", other: "x"]),
+                    CorrectionSource(id: "B", name: "B", isCurrent: false, keyMap: [key: "b", other: "y"])]
+        var switched: [String] = []
+        let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: CorrectionInputLedger(),
+            selectSource: { switched.append($0); return true })
+        for current in ["A", "B"] {
+            let result = await withCheckedContinuation { continuation in
+                coordinator.handleTrigger(targetPID: 77, sources: pair, currentSourceID: current, mayRun: true) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            XCTAssertEqual(result, .completed(sourceID: current == "A" ? "B" : "A"))
+        }
+        XCTAssertEqual(native.pastes, ["b x"])
+        XCTAssertEqual(native.replays.map { $0.1 }, ["a y"])
+        XCTAssertEqual(switched, ["B", "A"])
+        XCTAssertEqual(native.copies, 1)
+    }
+
     func testPhysicalKeyMappingAvoidsReverseMappingAmbiguity() async {
         let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
         typed(ledger)
@@ -349,6 +379,175 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
         XCTAssertEqual(native.replays.count, 1); XCTAssertFalse(coordinator.hasCycle)
     }
 
+    func testLayoutSwitchesOnlyWhenPasteIsNotRefuted() async {
+        let cases: [(CorrectionPasteConfirmation, Bool)] = [
+            (.confirmed, true), (.moved, true), (.unverifiable, true), (.notApplied, false)
+        ]
+        for (confirmation, switches) in cases {
+            for selection in [false, true] {
+                let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
+                if selection { native.selectionEmpty = false; native.copied = "a" } else { typed(ledger) }
+                native.confirmation = confirmation
+                var switched: [String] = []
+                let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: ledger,
+                    selectSource: { switched.append($0); return true })
+                let result = await trigger(coordinator)
+                XCTAssertEqual(native.confirmations, 1)
+                XCTAssertEqual(native.pastes.count + native.replays.count, 1, "Paste is never retried")
+                XCTAssertEqual(switched, switches ? ["B"] : [])
+                XCTAssertEqual(coordinator.hasCycle, switches)
+                XCTAssertEqual(native.finishes, 1)
+                if switches { XCTAssertEqual(result, .completed(sourceID: "B")) }
+                else { XCTAssertEqual(result, .failed("The app didn't accept the corrected text. Text and layout are unchanged.")) }
+            }
+        }
+    }
+
+    func testNativePasteConfirmationObservesTheCaretAfterInsertedText() async throws {
+        enum Editor { case applies, ignoresPaste, hidesRange, losesFocusAccess, inputChanges }
+        for behavior in [Editor.applies, .ignoresPaste, .hidesRange, .losesFocusAccess, .inputChanges] {
+            let board = NSPasteboard(name: .init("QipliPasteConfirmationTests.\(UUID())"))
+            defer { board.releaseGlobally() }
+            XCTAssertTrue(board.setString("synthetic original clipboard", forType: .string))
+            let editor = NSTextView()
+            editor.string = "before ghbdtn after"
+            editor.setSelectedRange(NSRange(location: 7, length: 6))
+            let client = NativeMetadataClient()
+            client.selectedRange = CFRange(location: 7, length: 6)
+            var fresh = true
+            let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
+                frontmostPID: { 77 }, postEvent: { event, _, delivery in
+                    guard event.type == .keyUp else { return }
+                    switch event.getIntegerValueField(.keyboardEventKeycode) {
+                    case Int64(kVK_ANSI_C):
+                        XCTAssertEqual(delivery, .process)
+                        board.clearContents()
+                        XCTAssertTrue(board.setString((editor.string as NSString).substring(with: editor.selectedRange()), forType: .string))
+                    case Int64(kVK_ANSI_V):
+                        XCTAssertEqual(delivery, .inputStream)
+                        switch behavior {
+                        case .ignoresPaste: break
+                        case .hidesRange: client.selectedRange = nil
+                        case .losesFocusAccess: client.focusedStatus = .cannotComplete
+                        case .inputChanges: fresh = false
+                        case .applies:
+                            editor.insertText(board.string(forType: .string)!, replacementRange: editor.selectedRange())
+                            client.selectedRange = CFRange(location: editor.selectedRange().location, length: editor.selectedRange().length)
+                        }
+                    default: XCTFail("Unexpected input")
+                    }
+                })
+            native.configurePasteboard(registerSelfWrite: { _ in }, beginCopy: {}, endCopy: {})
+            _ = try await native.prepare(pid: 77)
+            let copied = try await native.copySelection(pid: 77, isFresh: { true })
+            XCTAssertEqual(copied, "ghbdtn")
+            try await native.pasteSelection("привет", pid: 77, isFresh: { fresh })
+            let began = ContinuousClock.now
+            do {
+                let confirmation = try await native.confirmPaste(pid: 77, isFresh: { fresh })
+                switch behavior {
+                case .applies:
+                    XCTAssertEqual(confirmation, .confirmed)
+                    XCTAssertEqual(editor.string, "before привет after")
+                case .ignoresPaste:
+                    XCTAssertEqual(confirmation, .notApplied)
+                    XCTAssertGreaterThanOrEqual(ContinuousClock.now - began, NativeLayoutCorrectionTransport.pasteConfirmationDeadline)
+                case .hidesRange, .losesFocusAccess: XCTAssertEqual(confirmation, .unverifiable)
+                case .inputChanges: XCTFail("A changed input context must stay stale")
+                }
+            } catch {
+                XCTAssertEqual(behavior, .inputChanges)
+                XCTAssertEqual(error as? CorrectionAXError, .stale)
+            }
+            await native.finish()
+            XCTAssertEqual(board.string(forType: .string), "synthetic original clipboard")
+        }
+    }
+
+    func testPanelTargetUsesTheFrontmostLedgerForTheTypedWord() async {
+        for (wordPID, replays) in [(pid_t?(50), 1), (nil, 0)] {
+            let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
+            typed(ledger, pid: 50) // recorded while the panel owner was not frontmost
+            let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: ledger, selectSource: { _ in true })
+            let result = await withCheckedContinuation { continuation in
+                coordinator.handleTrigger(targetPID: 77, wordPID: wordPID, sources: sources, currentSourceID: "A", mayRun: true) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            XCTAssertEqual(native.replays.count, replays)
+            if replays == 1 { XCTAssertEqual(result, .completed(sourceID: "B")) }
+        }
+    }
+
+    func testWordSelectionIsProvedByCopiedTextWhenTheEditorReportsOtherRanges() async throws {
+        enum Editor: CaseIterable { case offsetRanges, lateKeys, pausesMidSelection, dropsKeys }
+        for behavior in Editor.allCases {
+            let board = NSPasteboard(name: .init("QipliSettledSelectionTests.\(UUID())"))
+            defer { board.releaseGlobally() }
+            XCTAssertTrue(board.setString("synthetic original clipboard", forType: .string))
+            let original = "ghbdtn", replacement = "привет"
+            let editor = NSTextView()
+            editor.string = "before " + original
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            let client = NativeMetadataClient()
+            client.selectedRange = CFRange(location: editor.selectedRange().location, length: 0)
+            var arrows = 0
+            var trail: [DiagnosticDetails] = []
+            func report() {
+                let range = editor.selectedRange()
+                // An editor whose AX offsets differ from the UTF-16 selection but keep its length.
+                client.selectedRange = behavior == .offsetRanges && range.length > 0
+                    ? CFRange(location: range.location + 1, length: range.length)
+                    : CFRange(location: range.location, length: range.length)
+            }
+            let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
+                frontmostPID: { 77 }, postEvent: { event, _, _ in
+                    guard event.type == .keyUp else { return }
+                    switch event.getIntegerValueField(.keyboardEventKeycode) {
+                    case Int64(kVK_LeftArrow):
+                        arrows += 1
+                        if behavior == .dropsKeys && arrows > original.count - 2 { return }
+                        if behavior == .pausesMidSelection && arrows > original.count / 2 {
+                            // Notion after a paste: half the keys, then a pause longer than the quiet period.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                editor.moveLeftAndModifySelection(nil); report()
+                            }
+                        } else if behavior == .lateKeys {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                                editor.moveLeftAndModifySelection(nil); report()
+                            }
+                        } else { editor.moveLeftAndModifySelection(nil); report() }
+                    case Int64(kVK_ANSI_C):
+                        board.clearContents()
+                        XCTAssertTrue(board.setString((editor.string as NSString).substring(with: editor.selectedRange()), forType: .string))
+                    case Int64(kVK_ANSI_V):
+                        editor.insertText(board.string(forType: .string)!, replacementRange: editor.selectedRange())
+                        report()
+                    default: XCTFail("Unexpected input")
+                    }
+                })
+            native.configurePasteboard(registerSelfWrite: { _ in }, beginCopy: {}, endCopy: {})
+            native.setTrace(CorrectionDiagnosticTrace { stage, reason, details in
+                if stage == .selection, reason == .observed, let details { trail.append(details) }
+            })
+            _ = try await native.prepare(pid: 77)
+            do {
+                try await native.replay(originalText: original, text: replacement, pid: 77, isFresh: { true })
+                XCTAssertNotEqual(behavior, .dropsKeys)
+                XCTAssertEqual(editor.string, "before " + replacement)
+            } catch {
+                XCTAssertEqual(behavior, .dropsKeys, "Unexpected failure: \(error)")
+                XCTAssertEqual(error as? CorrectionAXError, .verification)
+                XCTAssertEqual(editor.string, "before " + original)
+            }
+            XCTAssertFalse(trail.isEmpty)
+            XCTAssertTrue(trail.allSatisfy { $0.rangeLocation == 7 && $0.rangeLength == original.utf16.count })
+            if behavior == .offsetRanges { XCTAssertEqual(trail.last?.matches, false) }
+            await native.finish()
+            XCTAssertEqual(board.string(forType: .string), "synthetic original clipboard")
+        }
+    }
+
     func testTerminalDiagnosticsIdentifyTargetApplication() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "QipliTargetIdentityTests.\(UUID())"
@@ -437,9 +636,11 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
                                           : NSRange(location: editor.string.utf16.count, length: 0))
         client.selectedRange = CFRange(location: editor.selectedRange().location, length: editor.selectedRange().length)
         let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
-            frontmostPID: { 77 }, postEvent: { event, pid in
+            frontmostPID: { 77 }, postEvent: { event, pid, delivery in
                 XCTAssertEqual(pid, 77)
                 XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), SyntheticEventMarker.sourceUserData)
+                XCTAssertEqual(delivery, event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_V)
+                    ? .inputStream : .process)
                 guard event.type == .keyUp else { return }
                 switch event.getIntegerValueField(.keyboardEventKeycode) {
                 case Int64(kVK_LeftArrow):
@@ -577,7 +778,7 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
             client.selectedRange = CFRange(location: editor.selectedRange().location, length: 0)
             var keys: [Int64] = [], fresh = true
             let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
-                frontmostPID: { 77 }, postEvent: { event, _ in
+                frontmostPID: { 77 }, postEvent: { event, _, _ in
                     XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), SyntheticEventMarker.sourceUserData)
                     guard event.type == .keyUp else { return }
                     let key = event.getIntegerValueField(.keyboardEventKeycode)
@@ -644,7 +845,7 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
         client.selectedRange = CFRange(location: editor.selectedRange().location, length: 0)
         var pastes = 0
         let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
-            frontmostPID: { 77 }, postEvent: { event, _ in
+            frontmostPID: { 77 }, postEvent: { event, _, _ in
                 guard event.type == .keyUp else { return }
                 switch event.getIntegerValueField(.keyboardEventKeycode) {
                 case Int64(kVK_LeftArrow):

@@ -8,7 +8,7 @@ enum DiagnosticStage: String, Codable, Sendable {
 }
 
 enum DiagnosticReason: String, Codable, Sendable {
-    case enabled, started, leftOptionTrigger, shortcutTrigger, passed, completed, inputBusy, operationBusy, unsupportedSources
+    case enabled, started, observed, leftOptionTrigger, shortcutTrigger, passed, completed, inputBusy, operationBusy, unsupportedSources
     case contextChanged, switchContextChanged, switchFailed, postSwitchContextChanged
     case wordBlocked, wordMissing, trailingSpaces, targetChanged, wordExpired, sourceChanged
     case caretBoundary, spaceBoundary, leftBoundary, rightBoundary, wordBoundary
@@ -19,7 +19,7 @@ enum DiagnosticReason: String, Codable, Sendable {
 
     var isFailure: Bool {
         switch self {
-        case .enabled, .started, .leftOptionTrigger, .shortcutTrigger, .passed, .completed,
+        case .enabled, .started, .observed, .leftOptionTrigger, .shortcutTrigger, .passed, .completed,
              .restored, .restoreSkipped, .restoreDeferred, .listenerReady, .listenerStopped:
             false
         default:

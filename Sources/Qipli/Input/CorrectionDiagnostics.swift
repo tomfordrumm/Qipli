@@ -86,6 +86,8 @@ struct DiagnosticDetails: Codable, Sendable {
     var historyPasteActive: Bool? = nil
     var operationActive: Bool? = nil
     var ownTarget: Bool? = nil
+    /// The keyboard-focus owner is not the frontmost application (non-activating panel).
+    var panelTarget: Bool? = nil
     var lastFailure: DiagnosticFailure? = nil
     var osMajor: Int? = nil
     var osMinor: Int? = nil

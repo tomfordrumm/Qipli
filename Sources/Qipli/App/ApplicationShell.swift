@@ -577,23 +577,25 @@ final class ApplicationShell: NSObject {
         layoutCorrectionSourceCatalog.refreshCurrentSelection()
         guard layoutCorrectionPreferences.settings.isEnabled,
               let coordinator = layoutCorrectionCoordinator else { return }
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        let targetPID = frontmost?.processIdentifier ?? 0
+        let target = CorrectionTargetResolver.current()
+        let targetPID = target.pid
         let mayRun = inputCoordinator.status == .ready && !stackSessionController.isActive &&
             !finderCutSessionController.isActive && !coordinator.isOperationActive &&
             !historyPasteExecutor.hasActivePaste &&
             targetPID != ProcessInfo.processInfo.processIdentifier
         coordinator.handleTrigger(
             targetPID: targetPID,
+            wordPID: target.frontmostPID,
             sources: layoutCorrectionSourceCatalog.sources.compactMap(\.source),
             currentSourceID: layoutCorrectionSourceCatalog.currentSourceID,
             mayRun: mayRun,
             trigger: layoutCorrectionPreferences.settings.trigger,
-            context: DiagnosticDetails(targetKind: DiagnosticTargetKind(bundleIdentifier: frontmost?.bundleIdentifier),
-                targetBundleID: frontmost?.bundleIdentifier,
+            context: DiagnosticDetails(targetKind: DiagnosticTargetKind(bundleIdentifier: target.bundleIdentifier),
+                targetBundleID: target.bundleIdentifier,
                 inputReady: inputCoordinator.status == .ready, stackActive: stackSessionController.isActive,
                 finderActive: finderCutSessionController.isActive, historyPasteActive: historyPasteExecutor.hasActivePaste,
-                operationActive: coordinator.isOperationActive, ownTarget: targetPID == ProcessInfo.processInfo.processIdentifier)
+                operationActive: coordinator.isOperationActive, ownTarget: targetPID == ProcessInfo.processInfo.processIdentifier,
+                panelTarget: target.isPanelOwner)
         ) { [weak self] outcome in
             self?.settingsViewModel.updateCorrectionOutcome(outcome)
             self?.panels.showLayoutCorrectionOutcome(outcome)

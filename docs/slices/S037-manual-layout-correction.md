@@ -326,3 +326,18 @@ Verification: full SwiftPM 372/372; финальные focused coordinator/diagn
 Compatibility probe заранее выбирает destination, затем выполняет dispatch → immediate source switch → real finish/grace → actual text/source verification. Selection начинает с Latin source, чтобы switch не был no-op; Unicode comparison ждёт обработки событий после source switch. Probe сообщает `switchBeforeGrace=true` только вместе с успешными text/source checks.
 
 Verification: focused 49/49 и full SwiftPM 374/374 PASS, без skips/failures/compiler warnings; обновлённый compatibility probe typecheck и финальный unsigned universal Release build PASS. Runtime probe/installed smoke не запускались: actual editor text, Option/rapid typing/cycle/Undo и реальные source notifications остаются открытыми gates.
+
+
+### 2026-12-11: смешанное выделение, D-064
+
+Installed 1.0.22/build23: выделение с кириллицей и латиницей в Claude Desktop давало `unsupportedCharacter`. Маппер при двух раскладках теперь меняет такое выделение по словам в противоположную раскладку; цикл возвращает исходный текст. Полный SwiftPM 408/408 PASS. Installed проверка смешанного выделения в Claude Desktop/Codex/Telegram остаётся открытой.
+
+В тех же журналах 2026-12-11 16:01:12 (Codex) word path завершился `completed` с неподтверждённым Paste, а через 3 s native Copy снова получил непустое выделение. Это косвенно указывает, что ⌘V через `postToPid` не применился, хотя раскладка переключилась. Исправлено отдельно в D-065.
+
+### 2026-12-11: Paste через input stream и подтверждение, D-065
+
+⌘V отправляется через `.cghidEventTap`; раскладка переключается только после того, как AX selected range показал каретку после вставки, или когда результат нельзя наблюдать. Проигнорированный Paste оставляет текст и раскладку без изменений и показывает ошибку. Полный SwiftPM 410/410 PASS. Installed проверка в Codex/Claude Desktop/Telegram/Safari и проверка логов `postcondition` остаются открытыми.
+
+### 2026-12-11: Raycast и Notion в Dev, D-066/D-067
+
+Dev-проверка D-065: Claude Desktop и Notion подтвердили Paste (`postcondition passed`, 50–130 ms). Raycast отказал, потому что target определялся по frontmost; Notion дважды отказал на точной сверке AX range после Shift+←. Исправлено: target по владельцу фокуса клавиатуры (D-066), выделение слова доказывается текстом Copy после стабилизации range (D-067). Полный SwiftPM 412/412 PASS. Повторная Dev-проверка в 17:49–17:50: Raycast (`panelTarget: true`) и Spotlight подтвердили Paste, Notion — 11 подтверждённых операций и один отказ цикла: Notion остановился на половине Shift+← дольше 60 ms. Quiet-settle теперь требует ожидаемую длину range, deadline 500 ms; SwiftPM 412/412 PASS. Installed проверка остаётся открытой.
