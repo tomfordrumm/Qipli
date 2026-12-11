@@ -1,7 +1,7 @@
 import Foundation
 
 enum LayoutCorrectionOutcome: Equatable, Sendable {
-    /// Native dispatch completed and the input source was confirmed. No AX text postcondition.
+    /// Paste dispatched, not refuted by the AX caret check (D-065), and the input source was confirmed.
     case completed(sourceID: String)
     case denied(String)
     case failed(String)
@@ -48,7 +48,10 @@ final class LayoutCorrectionCoordinator {
         invalidate(reason: .sourceChanged)
     }
 
-    func handleTrigger(targetPID: pid_t, sources: [CorrectionSource], currentSourceID: String?, mayRun: Bool,
+    /// `targetPID` owns keyboard focus. `wordPID` is the application the typed-word
+    /// ledger was recorded for (the frontmost one); it differs while a non-activating
+    /// panel such as Raycast is key. Shift+← and native Copy still verify the text.
+    func handleTrigger(targetPID: pid_t, wordPID: pid_t? = nil, sources: [CorrectionSource], currentSourceID: String?, mayRun: Bool,
                        trigger: CorrectionTrigger? = nil, context: DiagnosticDetails? = nil,
                        completion: @escaping (LayoutCorrectionOutcome) -> Void) {
         let id = UUID(), began = DispatchTime.now().uptimeNanoseconds
@@ -113,7 +116,7 @@ final class LayoutCorrectionCoordinator {
                     guard fresh() else { throw CorrectionAXError.stale }
                     if let copied {
                         trace(.selection, .passed)
-                        let origin = try LayoutCorrectionMapper.origin(for: copied, from: eligible, activeSourceID: current)
+                        let origin = try LayoutCorrectionMapper.selectionOrigin(for: copied, from: eligible, activeSourceID: current)
                         next = Cycle(pid: targetPID, seed: copied, keys: nil, origin: origin.id,
                             sourceIDs: eligible.map(\.id), began: now, current: origin.id, inserted: copied, lastUsed: now)
                     } else {
@@ -136,9 +139,9 @@ final class LayoutCorrectionCoordinator {
                                 lossDetails)
                             throw CorrectionAXError.unavailable
                         }
-                        guard metadata.targetPID == targetPID, metadata.sourceID == current,
+                        guard metadata.targetPID == (wordPID ?? targetPID), metadata.sourceID == current,
                               let source = eligible.first(where: { $0.id == current }) else {
-                            lossDetails.check = metadata.targetPID != targetPID ? .targetChanged : .sourceChanged
+                            lossDetails.check = metadata.targetPID != (wordPID ?? targetPID) ? .targetChanged : .sourceChanged
                             lossDetails.matches = false
                             trace(.wordProof, .wordMissing, lossDetails); throw CorrectionAXError.unavailable
                         }
@@ -169,22 +172,32 @@ final class LayoutCorrectionCoordinator {
                 }
                 validationStep = .postDispatchValidation
                 guard fresh() else { throw CorrectionAXError.stale }
-                next.current = destination.id; next.inserted = mapped; next.lastUsed = DispatchTime.now().uptimeNanoseconds
-                cycle = next // recognize our own synchronous source-change callback
-                trace(.layoutSwitch, .started)
-                let switched = selectSource?(destination.id) ?? sourceCatalog?.select(destination.id, trace: trace) ?? false
-                if !switched {
-                    invalidate(reason: .correctionFinished); trace(.finished, .switchFailed)
-                    outcome = .failed("Text input was sent, but the keyboard layout could not be switched.")
+                // The layout follows the text: it changes only after the target
+                // shows the paste or when the result cannot be observed (D-065).
+                let confirmation = try await transport.confirmPaste(pid: targetPID, isFresh: fresh)
+                guard fresh() else { throw CorrectionAXError.stale }
+                if confirmation == .notApplied {
+                    invalidate(reason: .correctionFinished)
+                    trace(.finished, .unchanged, DiagnosticDetails(dispatched: true, confirmed: false))
+                    outcome = .failed("The app didn't accept the corrected text. Text and layout are unchanged.")
                 } else {
-                    let expiryID = next.lastUsed
-                    let expiryDelay = min(5_000_000_000, 30_000_000_000 - min(30_000_000_000, expiryID &- next.began))
-                    Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: expiryDelay)
-                        if self?.cycle?.lastUsed == expiryID { self?.cycle = nil }
+                    next.current = destination.id; next.inserted = mapped; next.lastUsed = DispatchTime.now().uptimeNanoseconds
+                    cycle = next // recognize our own synchronous source-change callback
+                    trace(.layoutSwitch, .started)
+                    let switched = selectSource?(destination.id) ?? sourceCatalog?.select(destination.id, trace: trace) ?? false
+                    if !switched {
+                        invalidate(reason: .correctionFinished); trace(.finished, .switchFailed)
+                        outcome = .failed("Text input was sent, but the keyboard layout could not be switched.")
+                    } else {
+                        let expiryID = next.lastUsed
+                        let expiryDelay = min(5_000_000_000, 30_000_000_000 - min(30_000_000_000, expiryID &- next.began))
+                        Task { [weak self] in
+                            try? await Task.sleep(nanoseconds: expiryDelay)
+                            if self?.cycle?.lastUsed == expiryID { self?.cycle = nil }
+                        }
+                        trace(.finished, .completed, DiagnosticDetails(dispatched: true, confirmed: confirmation == .confirmed))
+                        outcome = .completed(sourceID: destination.id)
                     }
-                    trace(.finished, .completed, DiagnosticDetails(dispatched: true, confirmed: false))
-                    outcome = .completed(sourceID: destination.id)
                 }
             } catch {
                 let mutated = transport.mutationBegan

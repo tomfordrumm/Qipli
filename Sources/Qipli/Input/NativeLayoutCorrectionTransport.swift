@@ -3,6 +3,55 @@ import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
 
+/// The application that owns keyboard focus (D-066). Non-activating panels such as
+/// Raycast or Spotlight take key focus without becoming the frontmost application,
+/// so the frontmost application alone names the wrong correction target.
+enum CorrectionTargetResolver {
+    struct Target: Equatable {
+        let pid: pid_t
+        let bundleIdentifier: String?
+        /// The frontmost application; the typed-word ledger is keyed by it.
+        let frontmostPID: pid_t
+        var isPanelOwner: Bool { pid != frontmostPID }
+    }
+
+    static func current() -> Target {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostPID = frontmost?.processIdentifier ?? 0
+        guard let focused = focusedApplicationPID(), focused != frontmostPID else {
+            return Target(pid: frontmostPID, bundleIdentifier: frontmost?.bundleIdentifier, frontmostPID: frontmostPID)
+        }
+        return Target(pid: focused, bundleIdentifier: NSRunningApplication(processIdentifier: focused)?.bundleIdentifier,
+                      frontmostPID: frontmostPID)
+    }
+
+    /// System-wide AX focused application, bounded by a short messaging timeout.
+    /// Any failure falls back to the frontmost application.
+    static func focusedApplicationPID() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        _ = AXUIElementSetMessagingTimeout(system, 0.1)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(unsafeBitCast(value, to: AXUIElement.self), &pid) == .success, pid > 0 else { return nil }
+        return pid
+    }
+}
+
+/// How a synthetic key reaches the target. Copy and selection keys go straight
+/// to the target process; Paste enters the ordinary input stream like a
+/// keyboard, the same way History paste does (D-065).
+enum CorrectionEventDelivery: Equatable { case process, inputStream }
+
+/// Observed effect of the dispatched Paste on the AX selected range.
+enum CorrectionPasteConfirmation: Equatable {
+    case confirmed     // caret right after the inserted text
+    case notApplied    // the replaced selection is still selected
+    case moved         // the range changed, but not to the expected caret
+    case unverifiable  // no readable range, so the result cannot be observed
+}
+
 /// Native replacement verifies selection metadata and native Copy before inserting.
 @MainActor
 protocol LayoutCorrectionTransport: AnyObject {
@@ -11,6 +60,9 @@ protocol LayoutCorrectionTransport: AnyObject {
     func copySelection(pid: pid_t, isFresh: () -> Bool) async throws -> String?
     func pasteSelection(_ text: String, pid: pid_t, isFresh: () -> Bool) async throws
     func replay(originalText: String, text: String, pid: pid_t, isFresh: () -> Bool) async throws
+    /// Waits for the dispatched Paste to show in the AX selected range. Throws only
+    /// when the target or input context changed; unreadable AX is `unverifiable`.
+    func confirmPaste(pid: pid_t, isFresh: () -> Bool) async throws -> CorrectionPasteConfirmation
     func finish() async
     func setTrace(_ trace: CorrectionDiagnosticTrace?)
 }
@@ -21,7 +73,10 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     private let replayMethod: ReplayMethod
     private let axClient: any CorrectionAXClient
     private let frontmostPID: () -> pid_t?
-    private let postEvent: (CGEvent, pid_t) -> Void
+    private let postEvent: (CGEvent, pid_t, CorrectionEventDelivery) -> Void
+    private struct PendingPaste { let before: CFRange; let caret: Int }
+    private var pendingPaste: PendingPaste?
+    static let pasteConfirmationDeadline: Duration = .milliseconds(500)
     private struct Focus: @unchecked Sendable {
         let element: AXUIElement
         let selection: CFRange?
@@ -39,8 +94,13 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
 
     init(pasteboard: NSPasteboard = .general, replayMethod: ReplayMethod = .paste,
          axClient: any CorrectionAXClient = SystemCorrectionAXClient(),
-         frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-         postEvent: @escaping (CGEvent, pid_t) -> Void = { event, pid in event.postToPid(pid) }) {
+         frontmostPID: @escaping () -> pid_t? = { CorrectionTargetResolver.current().pid },
+         postEvent: @escaping (CGEvent, pid_t, CorrectionEventDelivery) -> Void = { event, pid, delivery in
+             switch delivery {
+             case .process: event.postToPid(pid)
+             case .inputStream: event.post(tap: .cghidEventTap)
+             }
+         }) {
         self.pasteboard = pasteboard; self.replayMethod = replayMethod
         self.axClient = axClient; self.frontmostPID = frontmostPID; self.postEvent = postEvent
     }
@@ -53,7 +113,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     func setTrace(_ trace: CorrectionDiagnosticTrace?) { self.trace = trace }
 
     func prepare(pid: pid_t) async throws -> Bool? {
-        mutationBegan = false
+        mutationBegan = false; pendingPaste = nil
         try check(pid: pid, isFresh: { true }, step: .admission)
         // A single metadata preflight on the AX worker. No text reads or settable checks.
         let diagnosticTrace = trace, client = axClient
@@ -163,19 +223,66 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     }
 
     func pasteSelection(_ text: String, pid: pid_t, isFresh: () -> Bool) async throws {
-        try await pasteSelection(text, pid: pid, expectedRange: nil, isFresh: isFresh)
+        try await pasteSelection(text, pid: pid, requiredRange: nil, isFresh: isFresh)
     }
 
-    private func pasteSelection(_ text: String, pid: pid_t, expectedRange: CFRange?, isFresh: () -> Bool) async throws {
+    /// `requiredRange` is the selection that native Copy proved; it must not move before Paste.
+    private func pasteSelection(_ text: String, pid: pid_t, requiredRange: CFRange?, isFresh: () -> Bool) async throws {
         let selection = try await verifyFocus(pid: pid, isFresh: isFresh)
-        if let expectedRange { try verifySelection(selection, equals: expectedRange) }
+        if let requiredRange { try verifySelection(selection, equals: requiredRange) }
         try check(pid: pid, isFresh: isFresh)
         guard let lease else { throw CorrectionAXError.unavailable }
         try lease.write(text)
         trace?(.nativePaste, .started)
-        try send(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand, pid: pid, isFresh: isFresh, mutating: true)
+        // Only a known, non-empty selection gives an observable expected caret.
+        pendingPaste = selection.flatMap { before in
+            before.length > 0 ? PendingPaste(before: before, caret: before.location + text.utf16.count) : nil
+        }
+        try send(key: CGKeyCode(kVK_ANSI_V), flags: .maskCommand, pid: pid, isFresh: isFresh,
+                 mutating: true, delivery: .inputStream)
         trace?(.nativePaste, .passed, DiagnosticDetails(dispatched: true, confirmed: false))
         pasteDispatched = true
+    }
+
+    func confirmPaste(pid: pid_t, isFresh: () -> Bool) async throws -> CorrectionPasteConfirmation {
+        try check(pid: pid, isFresh: isFresh, step: .waitPaste)
+        guard let pending = pendingPaste else {
+            trace?(.postcondition, .unavailable, DiagnosticDetails(step: .waitPaste, check: .pasteCaret))
+            return .unverifiable
+        }
+        pendingPaste = nil
+        let deadline = ContinuousClock.now.advanced(by: Self.pasteConfirmationDeadline)
+        var polls = 0
+        func details(_ observed: CFRange?, matches: Bool) -> DiagnosticDetails {
+            DiagnosticDetails(step: .waitPaste, check: .pasteCaret, rangeLocation: pending.caret, rangeLength: 0,
+                selectionLocation: observed?.location, selectionLength: observed?.length, matches: matches, iteration: polls)
+        }
+        while true {
+            polls += 1
+            let observed: CFRange?
+            do { observed = try await verifyFocus(pid: pid, isFresh: isFresh) }
+            catch {
+                // A changed target or input context stays a stale operation;
+                // an AX read failure only means the paste cannot be observed.
+                try check(pid: pid, isFresh: isFresh, step: .waitPaste)
+                trace?(.postcondition, .unavailable, details(nil, matches: false))
+                return .unverifiable
+            }
+            guard let current = observed else {
+                trace?(.postcondition, .unavailable, details(nil, matches: false))
+                return .unverifiable
+            }
+            if current.location == pending.caret && current.length == 0 {
+                trace?(.postcondition, .passed, details(current, matches: true))
+                return .confirmed
+            }
+            if ContinuousClock.now >= deadline {
+                let unchanged = current.location == pending.before.location && current.length == pending.before.length
+                trace?(.postcondition, unchanged ? .unchanged : .mismatch, details(current, matches: false))
+                return unchanged ? .notApplied : .moved
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
     }
 
     func replay(originalText: String, text: String, pid: pid_t, isFresh: () -> Bool) async throws {
@@ -212,11 +319,13 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
             try check(pid: pid, isFresh: isFresh)
             guard lease?.isOwned() == true else { throw CorrectionAXError.stale }
             for event in selectPrevious {
-                postEvent(event, pid)
+                postEvent(event, pid, .process)
                 try await Task.sleep(nanoseconds: 1_500_000)
             }
         }
-        try await waitForSelection(expectedRange, pid: pid, isFresh: isFresh)
+        // The copied text, not the AX range, proves what is selected (D-067): editors such as
+        // Notion settle Shift+← late or report ranges that differ from the UTF-16 text.
+        let settled = try await waitForSelection(expectedRange, pid: pid, isFresh: isFresh)
         guard let copied = try await copySelection(pid: pid, isFresh: isFresh) else {
             throw CorrectionAXError.unavailable
         }
@@ -225,15 +334,15 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
             DiagnosticDetails(step: .selectedText, check: .expectedTextMatches, matches: matches))
         guard matches else { throw CorrectionAXError.verification }
         if replayMethod == .paste {
-            try await pasteSelection(text, pid: pid, expectedRange: expectedRange, isFresh: isFresh)
+            try await pasteSelection(text, pid: pid, requiredRange: settled, isFresh: isFresh)
         } else {
             let selection = try await verifyFocus(pid: pid, isFresh: isFresh)
-            try verifySelection(selection, equals: expectedRange)
+            if let settled { try verifySelection(selection, equals: settled) }
             guard lease?.isOwned() == true else { throw CorrectionAXError.stale }
             for pair in chunks {
                 try check(pid: pid, isFresh: isFresh)
                 mutationBegan = true
-                for event in pair { postEvent(event, pid) }
+                for event in pair { postEvent(event, pid, .process) }
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
             pasteDispatched = true
@@ -241,15 +350,32 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
         }
     }
 
-    private func waitForSelection(_ expected: CFRange, pid: pid_t, isFresh: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(200))
+    static let selectionSettleDeadline: Duration = .milliseconds(500)
+    static let selectionSettleQuiet: Duration = .milliseconds(60)
+
+    /// Waits until Shift+← has settled and returns the observed range: the expected range
+    /// at once; a range of the expected length that stayed unchanged for `selectionSettleQuiet`
+    /// (an editor reporting other offsets); otherwise the last range at the deadline. A shorter
+    /// range keeps waiting: Notion pauses mid-selection right after a paste. `nil` means the
+    /// range is unreadable. Each distinct observation is traced as numbers only.
+    private func waitForSelection(_ expected: CFRange, pid: pid_t, isFresh: () -> Bool) async throws -> CFRange? {
+        let deadline = ContinuousClock.now.advanced(by: Self.selectionSettleDeadline)
+        var polls = 0, last: CFRange?, lastChange = ContinuousClock.now, observedAny = false
+        func record(_ selection: CFRange?) {
+            let matches = selection?.location == expected.location && selection?.length == expected.length
+            trace?(.selection, .observed, DiagnosticDetails(step: .waitSelection, check: .selectionMatches,
+                rangeLocation: expected.location, rangeLength: expected.length,
+                selectionLocation: selection?.location, selectionLength: selection?.length, matches: matches, iteration: polls))
+        }
         while true {
+            polls += 1
             let selection = try await verifyFocus(pid: pid, isFresh: isFresh)
-            if selection?.location == expected.location && selection?.length == expected.length ||
-                selection == nil || ContinuousClock.now >= deadline {
-                try verifySelection(selection, equals: expected)
-                return
-            }
+            let changed = !observedAny || selection?.location != last?.location || selection?.length != last?.length
+            if changed { record(selection); last = selection; lastChange = ContinuousClock.now; observedAny = true }
+            guard let current = selection else { return nil }
+            if current.location == expected.location && current.length == expected.length { return current }
+            let now = ContinuousClock.now
+            if now >= deadline || current.length == expected.length && now - lastChange >= Self.selectionSettleQuiet { return current }
             try await Task.sleep(nanoseconds: 5_000_000)
         }
     }
@@ -285,7 +411,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { continuation.resume() }
             }
         }
-        lease?.restore(); lease = nil; focus = nil; trace = nil; pasteDispatched = false
+        lease?.restore(); lease = nil; focus = nil; trace = nil; pasteDispatched = false; pendingPaste = nil
     }
 
     @discardableResult
@@ -344,10 +470,11 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
         }
         return [down, up]
     }
-    private func send(key: CGKeyCode, flags: CGEventFlags, pid: pid_t, isFresh: () -> Bool, mutating: Bool = false) throws {
+    private func send(key: CGKeyCode, flags: CGEventFlags, pid: pid_t, isFresh: () -> Bool,
+                      mutating: Bool = false, delivery: CorrectionEventDelivery = .process) throws {
         let pair = try events(key: key, flags: flags)
         try check(pid: pid, isFresh: isFresh)
         if mutating { mutationBegan = true }
-        for event in pair { postEvent(event, pid) }
+        for event in pair { postEvent(event, pid, delivery) }
     }
 }

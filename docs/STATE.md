@@ -6,6 +6,10 @@
 
 ## Текущее положение
 
+### Кандидат 1.0.23: исправление раскладки D-064–D-067, 2026-12-11
+
+Ветка `feature/layout-correction-paste-confirmation`. Смешанное выделение меняется по словам как в Punto (D-064); ⌘V идёт через input stream, раскладка переключается только после AX-подтверждения вставки (D-065); target — владелец фокуса клавиатуры, включая Raycast/Spotlight (D-066); выделение слова доказывается текстом Copy после стабилизации range (D-067). SwiftPM 412/412 PASS. Пользователь проверил Dev в Claude Desktop, Notion, Raycast и Spotlight: Paste подтверждён, цикл в Notion исправлен после паузы Shift+←. Telegram/Codex/Safari installed matrix и установленное Sparkle-обновление остаются открытыми.
+
 ### Выпуск 1.0.22/build23: опубликован
 
 [v1.0.22](https://github.com/tomfordrumm/Qipli/releases/tag/v1.0.22) публичен/latest с 2026-11-19 09:19 UTC, build marker23, tag/main SHA `05d75927f71533dea2b5c3b2670df0dc8a977061`. Содержит D-063 ([PR #53](https://github.com/tomfordrumm/Qipli/pull/53)): маппер больше не отказывает на `, . ; ' [ ] \` (б ю ж э х ъ ё), native Copy закрепляет ровно первый ответ и ждёт дописывания plain text до deadline, чужая запись отменяет операцию и сохраняется, `wordProof`/lastFailure пишут класс события, удалившего слово, а отказ Copy — его форму. [Release PR #54](https://github.com/tomfordrumm/Qipli/pull/54), [exact-main CI](https://github.com/tomfordrumm/Qipli/actions/runs/44492671679) и [release run 44493814334](https://github.com/tomfordrumm/Qipli/actions/runs/44493814334) SUCCESS после Environment approval пользователя. Скачанные ZIP/DMG checksums, stable alias, codesign/stapler/Gatekeeper и независимая CryptoKit проверка Sparkle-подписи PASS; публичный feed 1.0.22/build23 с immutable ZIP URL. Подробности в STATE-HISTORY. Следующее действие: обновиться на 1.0.22 и проверить выделение с пунктуацией в Codex/Telegram, Copy и слово в Telegram, затем снять журнал диагностики. Открытые продуктовые вопросы: сверка Copy при отставании AX range (Safari/Electron) и Backspace без сброса buffer. Installed Sparkle update, Hex text smoke (D-061) и инцидент с targetBundleID (D-062) остаются отдельными gates.
@@ -167,7 +171,7 @@ Smoke test подтвердил migration, search, text/image/rich-text paste и
 | S034 | Rich text и изображения в Paste Stack | `done` | implementation и пользовательский smoke закрыты; installed-app matrix и signed-update gate S031 остаются delivery gates |
 | S035 | Вырезание файлов с индикацией в чёлке | `needs_verification` | S033, S025; installed Finder/accessibility/display matrix и окончательное подтверждение D-046 |
 | S036 | Пять последних записей History в меню | `needs_verification` | реализация и automated checks; installed-app typed target/keyboard/VoiceOver/Light-Dark matrix, release gate S031 сохранён |
-| S037 | Исправление раскладки по хоткею | `needs_verification` | D-056 native transport: owned field и Final Cut search PASS; installed Option/cycle/TIS/title fields, permissions/VoiceOver/macOS14 matrix открыта |
+| S037 | Исправление раскладки по хоткею | `needs_verification` | D-064–D-067: mixed swap, input-stream Paste с AX-подтверждением, focus-owner target, Copy-proof выделения; Dev PASS в Claude Desktop/Notion/Raycast/Spotlight; installed Telegram/Codex/Safari, permissions/VoiceOver/macOS14 matrix открыта |
 | S038 | Opt-in локальная диагностика | `needs_verification` | D-062 targetBundleID опубликован в v1.0.21; installed Settings/VoiceOver/Finder, correction smoke и реальный инцидент с заполненным полем открыты |
 | S039 | Дизайн панелей и общий выбор края экрана | `needs_verification` | 385 tests, signed universal Dev + strict codesign, native synthetic seam capture + elastic renders; повторная motion/display/accessibility приёмка открыта |
 

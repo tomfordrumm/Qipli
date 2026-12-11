@@ -91,7 +91,11 @@ final class LayoutCorrectionModelTests: XCTestCase {
             activeSourceID: "A", to: "B")
         XCTAssertEqual(mapped.text, "при🙂\ne\u{301}")
 
-        XCTAssertThrowsError(try LayoutCorrectionMapper.map("ghbп", from: [a, b],
+        // Mixed text is swapped both ways (D-064) instead of being refused.
+        XCTAssertEqual(try LayoutCorrectionMapper.map("ghbп", from: [a, b],
+            activeSourceID: "A", to: "B").text, "приg")
+        let third = source("D", [(0, 0, "x")])
+        XCTAssertThrowsError(try LayoutCorrectionMapper.map("ghbп", from: [a, b, third],
             activeSourceID: "A", to: "B"))
 
         let shared = source("C", [(0, 0, "g"), (1, 0, "h"), (2, 0, "b")])
@@ -145,6 +149,28 @@ final class LayoutCorrectionModelTests: XCTestCase {
             activeSourceID: abc.id, to: russian.id).text, "Приветб будем")
         XCTAssertEqual(try LayoutCorrectionMapper.map("обычно жизнью", from: sources,
             activeSourceID: russian.id, to: abc.id).text, "j,sxyj ;bpym.")
+
+        // Mixed selection: every word moves to the opposite layout;
+        // shared-only tokens such as numbers stay unchanged.
+        XCTAssertEqual(try LayoutCorrectionMapper.map("hello руддщ 42 - ghbdtn", from: sources,
+            activeSourceID: russian.id, to: abc.id).text, "руддщ hello 42 - привет")
+        XCTAssertEqual(try LayoutCorrectionMapper.map("руддщ hello 42 - привет", from: sources,
+            activeSourceID: abc.id, to: russian.id).text, "hello руддщ 42 - ghbdtn")
+        // Inside a mixed word only characters owned by one layout are swapped.
+        XCTAssertEqual(try LayoutCorrectionMapper.map("helloмир", from: sources,
+            activeSourceID: abc.id, to: russian.id).text, "руддщvbh")
+        XCTAssertEqual(try LayoutCorrectionMapper.selectionOrigin(for: "hello руддщ", from: sources,
+            activeSourceID: russian.id).id, russian.id)
+    }
+
+    func testMixedSelectionOriginFallsBackToActiveLayoutOnlyForTwoLayouts() throws {
+        let a = source("A", [(0, 0, "g"), (1, 0, "h"), (5, 0, "1")])
+        let b = source("B", [(0, 0, "п"), (1, 0, "р"), (5, 0, "1")])
+        XCTAssertEqual(try LayoutCorrectionMapper.selectionOrigin(for: "g п", from: [a, b], activeSourceID: "B").id, "B")
+        XCTAssertEqual(try LayoutCorrectionMapper.selectionOrigin(for: "gh", from: [a, b], activeSourceID: "B").id, "A")
+        XCTAssertThrowsError(try LayoutCorrectionMapper.selectionOrigin(for: "g п", from: [a, b, source("C", [(0, 0, "x")])],
+            activeSourceID: "B")) { XCTAssertEqual($0 as? CorrectionMappingError, .unsupportedCharacter) }
+        XCTAssertEqual(try LayoutCorrectionMapper.map("g п 1", from: [a, b], activeSourceID: "B", to: "A").text, "п g 1")
     }
 
     func testClassifierDoesNotCountCommandPasteAndTreatsAlternateAsCompositionUncertain() {

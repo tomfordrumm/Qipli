@@ -44,6 +44,19 @@ enum LayoutCorrectionMapper {
         return only
     }
 
+    /// Origin of a copied selection. Text mixing characters owned by different
+    /// layouts has no single origin; with exactly two layouts it is swapped
+    /// both ways (D-064) and treated as typed in the active layout, so the
+    /// cycle returns to the original text on the next step.
+    static func selectionOrigin(for text: String, from sources: [CorrectionSource], activeSourceID: String?) throws -> CorrectionSource {
+        let sorted = sources.filter(\.isEligible).sorted { $0.id < $1.id }
+        do { return try origin(for: text, from: sorted, activeSourceID: activeSourceID) }
+        catch {
+            guard isMixed(text, in: sorted), let active = sorted.first(where: { $0.id == activeSourceID }) else { throw error }
+            return active
+        }
+    }
+
     static func map(
         _ text: String,
         from sources: [CorrectionSource],
@@ -52,11 +65,65 @@ enum LayoutCorrectionMapper {
     ) throws -> CorrectionMapping {
         guard !text.isEmpty else { throw CorrectionMappingError.unsupportedCharacter }
         let sorted = sources.filter(\.isEligible).sorted { $0.id < $1.id }
-        let origin = try origin(for: text, from: sorted, activeSourceID: activeSourceID)
         guard let destination = sorted.first(where: { $0.id == destinationSourceID }) else {
             throw CorrectionMappingError.unsupportedCharacter
         }
+        if isMixed(text, in: sorted) {
+            let result = try swapMixed(text, between: sorted)
+            guard result != text else { throw CorrectionMappingError.unchanged }
+            return CorrectionMapping(sourceID: activeSourceID ?? destination.id, text: result)
+        }
+        let origin = try origin(for: text, from: sorted, activeSourceID: activeSourceID)
+        let result = try convert(text, from: origin, to: destination, sources: sorted)
+        guard result != text else { throw CorrectionMappingError.unchanged }
+        return CorrectionMapping(sourceID: origin.id, text: result)
+    }
 
+    /// True when the text has known characters but no single layout can type
+    /// all of them. Only two layouts define an unambiguous "opposite" layout.
+    static func isMixed(_ text: String, in sources: [CorrectionSource]) -> Bool {
+        guard sources.count == 2 else { return false }
+        let known = text.filter { character in sources.contains { $0.keyMap.values.contains(String(character)) } }
+        return !known.isEmpty && !sources.contains { represents(known, in: $0) }
+    }
+
+    /// Punto-style swap of mixed text: each whitespace-separated token moves to
+    /// the opposite layout. A token typed in one layout keeps the canonical
+    /// punctuation mapping of that layout; characters inside a mixed token that
+    /// both layouts can type are left as they are, because their key is unknown.
+    private static func swapMixed(_ text: String, between sources: [CorrectionSource]) throws -> String {
+        let first = sources[0], second = sources[1]
+        func opposite(_ source: CorrectionSource) -> CorrectionSource { source.id == first.id ? second : first }
+        var output = "", token = ""
+        func flush() throws {
+            defer { token = "" }
+            guard !token.isEmpty else { return }
+            let known = token.filter { character in sources.contains { $0.keyMap.values.contains(String(character)) } }
+            let owners = sources.filter { represents(known, in: $0) }
+            if known.isEmpty || owners.count == 2 { output += token; return } // shared-only token: key unknown
+            if let owner = owners.first {
+                output += try convert(token, from: owner, to: opposite(owner), sources: sources)
+                return
+            }
+            for character in token {
+                let value = String(character)
+                let holders = sources.filter { $0.keyMap.values.contains(value) }
+                if holders.count == 1, let owner = holders.first {
+                    output += try convert(value, from: owner, to: opposite(owner), sources: sources)
+                } else {
+                    output += value
+                }
+            }
+        }
+        for character in text {
+            if character.isWhitespace { try flush(); output.append(character) } else { token.append(character) }
+        }
+        try flush()
+        return output
+    }
+
+    private static func convert(_ text: String, from origin: CorrectionSource, to destination: CorrectionSource,
+                                sources sorted: [CorrectionSource]) throws -> String {
         let mapped = try text.map { character -> String in
             let candidates = origin.keyMap.filter { $0.value == String(character) }.map(\.key)
             guard !candidates.isEmpty else {
@@ -68,9 +135,7 @@ enum LayoutCorrectionMapper {
             }
             return try destinationOutput(for: candidates, in: destination)
         }
-        let result = mapped.joined()
-        guard result != text else { throw CorrectionMappingError.unchanged }
-        return CorrectionMapping(sourceID: origin.id, text: result)
+        return mapped.joined()
     }
 
     /// Keypad keys produce layout-independent digits/operators, and Caps Lock levels
