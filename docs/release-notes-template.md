@@ -35,8 +35,10 @@ Source code and license: https://github.com/tomfordrumm/Qipli
 
 ## Changes
 
-- Manual keyboard layout correction of a selection no longer refuses text containing punctuation keys such as `, . ; ' [ ] \` (for example б ю ж э х ъ ё in the Russian layout). Duplicate keypad and Caps Lock variants of these keys no longer make the mapping ambiguous.
-- Layout correction now briefly waits for the copied text when an app adds it after clearing the clipboard, as Qt-based apps such as Telegram can, instead of refusing immediately. If another app changes the clipboard during this wait, the correction stops and leaves that clipboard content untouched.
-- Opt-in local correction diagnostics now record which kind of input event discarded the recently typed word and the structure of an unsuccessful copy response (counts only). Diagnostics remain off by default and local-only, and never record clipboard content, keys, or text.
+- Keyboard layout correction now switches the layout only after the app shows the corrected text. Previously some apps (for example Codex and Claude) could ignore the paste while the layout still switched, leaving the word unchanged. If an app does not accept the corrected text, Qipli now leaves the text and layout unchanged and shows an error. The paste is sent like a regular keystroke.
+- Layout correction works in panels that take keyboard focus without becoming the active app, such as Raycast and Spotlight.
+- Correcting the last typed word is more reliable in editors such as Notion that select text slowly or report selection positions differently: Qipli now waits for the whole word to be selected and checks the copied text before replacing it.
+- A selection that mixes both layouts, such as `hello руддщ`, is now converted word by word to the opposite layout instead of being refused. Pressing the trigger again restores the original text. This applies when exactly two keyboard layouts are enabled.
+- Opt-in local correction diagnostics now also record whether the paste was confirmed and how the selection changed (positions and counts only). Diagnostics remain off by default and local-only, and never record clipboard content, keys, or text.
 
 Existing History, favorites, shortcuts, and preferences are retained. This release does not change the database schema or permission requirements.
