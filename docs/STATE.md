@@ -1,18 +1,16 @@
 # Qipli — текущее состояние проекта
 
-Последняя актуализация: 2026-11-19, опубликован и независимо проверен v1.0.22/build23: надёжность ручного исправления раскладки (D-063, PR #53) — пунктуация в маппере, закреплённый ответ native Copy и причина потери слова в opt-in диагностике. Installed update и реальные smoke в Telegram/Codex остаются отдельными gates.
+Последняя актуализация: 2026-12-13, опубликован и независимо проверен v1.0.23/build24: раскладка переключается только после подтверждённой вставки, работают панели с фокусом клавиатуры (Raycast/Spotlight), выделение слова в Notion и смешанное выделение (D-064–D-067, PR #56). Smoke релизной сборки и Telegram/Codex/Safari остаются отдельными gates.
 
 Источник operational-статусов: этот файл. Исторические переходы и прежние verification snapshots находятся в [`STATE-HISTORY.md`](STATE-HISTORY.md).
 
 ## Текущее положение
 
-### Кандидат 1.0.23: исправление раскладки D-064–D-067, 2026-12-11
+### Выпуск 1.0.23/build24: опубликован
 
-Ветка `feature/layout-correction-paste-confirmation`. Смешанное выделение меняется по словам как в Punto (D-064); ⌘V идёт через input stream, раскладка переключается только после AX-подтверждения вставки (D-065); target — владелец фокуса клавиатуры, включая Raycast/Spotlight (D-066); выделение слова доказывается текстом Copy после стабилизации range (D-067). SwiftPM 412/412 PASS. Пользователь проверил Dev в Claude Desktop, Notion, Raycast и Spotlight: Paste подтверждён, цикл в Notion исправлен после паузы Shift+←. Telegram/Codex/Safari installed matrix и установленное Sparkle-обновление остаются открытыми.
+[v1.0.23](https://github.com/tomfordrumm/Qipli/releases/tag/v1.0.23) публичен/latest с 2026-12-13 11:59 UTC, build marker24, tag/main SHA `c4b7958d77937e8f8f1ff905a69b3cf70e37b8d9`. Содержит D-064–D-067 ([PR #56](https://github.com/tomfordrumm/Qipli/pull/56)): смешанное выделение меняется по словам как в Punto; ⌘V идёт через input stream, раскладка переключается только если вставка не опровергнута AX; target — владелец фокуса клавиатуры, включая Raycast/Spotlight; выделение слова доказывается текстом Copy после стабилизации range. [Release PR #57](https://github.com/tomfordrumm/Qipli/pull/57), [exact-main CI](https://github.com/tomfordrumm/Qipli/actions/runs/48849685556) (вторая попытка: первой не достался macOS-раннер) и [release run 49105596889](https://github.com/tomfordrumm/Qipli/actions/runs/49105596889) SUCCESS после Environment approval пользователя. Скачанные ZIP/DMG checksums, stable alias, codesign/stapler/Gatekeeper и независимая CryptoKit проверка Sparkle-подписи PASS; публичный feed 1.0.23/build24 с immutable ZIP URL. Подробности в STATE-HISTORY.
 
-### Выпуск 1.0.22/build23: опубликован
-
-[v1.0.22](https://github.com/tomfordrumm/Qipli/releases/tag/v1.0.22) публичен/latest с 2026-11-19 09:19 UTC, build marker23, tag/main SHA `05d75927f71533dea2b5c3b2670df0dc8a977061`. Содержит D-063 ([PR #53](https://github.com/tomfordrumm/Qipli/pull/53)): маппер больше не отказывает на `, . ; ' [ ] \` (б ю ж э х ъ ё), native Copy закрепляет ровно первый ответ и ждёт дописывания plain text до deadline, чужая запись отменяет операцию и сохраняется, `wordProof`/lastFailure пишут класс события, удалившего слово, а отказ Copy — его форму. [Release PR #54](https://github.com/tomfordrumm/Qipli/pull/54), [exact-main CI](https://github.com/tomfordrumm/Qipli/actions/runs/44492671679) и [release run 44493814334](https://github.com/tomfordrumm/Qipli/actions/runs/44493814334) SUCCESS после Environment approval пользователя. Скачанные ZIP/DMG checksums, stable alias, codesign/stapler/Gatekeeper и независимая CryptoKit проверка Sparkle-подписи PASS; публичный feed 1.0.22/build23 с immutable ZIP URL. Подробности в STATE-HISTORY. Следующее действие: обновиться на 1.0.22 и проверить выделение с пунктуацией в Codex/Telegram, Copy и слово в Telegram, затем снять журнал диагностики. Открытые продуктовые вопросы: сверка Copy при отставании AX range (Safari/Electron) и Backspace без сброса buffer. Installed Sparkle update, Hex text smoke (D-061) и инцидент с targetBundleID (D-062) остаются отдельными gates.
+Установленная `/Applications/Qipli.app` — 1.0.23/build24 с тем же CDHash, что и релиз; способ установки и сохранность данных/Accessibility не подтверждены. Dev-проверка D-064–D-067 пройдена в Claude Desktop, Notion, Raycast и Spotlight, релизная сборка в приложениях ещё не проверялась. Следующее действие: проверить в 1.0.23 Notion с быстрым повторным нажатием, Raycast, смешанное выделение, затем Codex/Telegram/Safari; при отказе снять журнал диагностики. Открытый продуктовый вопрос: Backspace без сброса buffer. Hex text smoke (D-061), инцидент с targetBundleID (D-062) и clean-machine остаются отдельными gates.
 
 ### Локальный кандидат: безопасная замена текста и Hex, 2026-11-11
 
@@ -125,11 +123,7 @@ Smoke test подтвердил migration, search, text/image/rich-text paste и
 
 ## Последний выпуск
 
-`v1.0.21`, build `22`, tag/main SHA `27144e076d6c2267d15eaf2cf0eaf19e12b93493`, опубликован 2026-11-16. [Release](https://github.com/tomfordrumm/Qipli/releases/tag/v1.0.21), [workflow](https://github.com/tomfordrumm/Qipli/actions/runs/43924175689). [PR #49](https://github.com/tomfordrumm/Qipli/pull/49) и [PR #50](https://github.com/tomfordrumm/Qipli/pull/50) доставили исправления; [Release PR #51](https://github.com/tomfordrumm/Qipli/pull/51) содержал только version/build и release notes. Exact-SHA main CI SUCCESS; Environment approval оба раза выполнил пользователь. Первый прогон упал на notarization (истёкшее соглашение Apple Developer Program); после принятия соглашения пользователь разрешил повтор упавшего job, recovery прошёл на том же теге.
-
-Публичные ZIP/DMG SHA-256 PASS; стабильный `Qipli.dmg` идентичен версионному DMG. Workflow проверил codesign, notarization/stapling и Gatekeeper на публичных артефактах; скачанные DMG/ZIP приложения независимо прошли strict/deep codesign, stapler и Gatekeeper (`spctl -t execute` accepted Notarized Developer ID). [Sparkle appcast](https://tomfordrumm.github.io/Qipli/appcast.xml): 1.0.21/build22, minimum macOS14.0, immutable ZIP URL и длина совпадают; Ed25519 подпись ZIP независимо проверена публичным ключом из приложения.
-
-Локальные gates: SwiftPM 399/399 без failures/skips, unsigned universal Debug/Release, version/CI/release contracts и Sparkle runtime linking PASS. Installed Hex text smoke (D-061), реальный инцидент с заполненным targetBundleID (D-062) и installed Sparkle update не объявляются пройденными. Подробное release evidence и recovery находятся в STATE-HISTORY.
+`v1.0.23`, build `24`, tag/main SHA `c4b7958d77937e8f8f1ff905a69b3cf70e37b8d9`, опубликован 2026-12-13. Состав, ссылки и результаты проверки — в разделе «Выпуск 1.0.23/build24» выше, подробное evidence — в STATE-HISTORY.
 
 ## Статусы срезов
 
@@ -171,7 +165,7 @@ Smoke test подтвердил migration, search, text/image/rich-text paste и
 | S034 | Rich text и изображения в Paste Stack | `done` | implementation и пользовательский smoke закрыты; installed-app matrix и signed-update gate S031 остаются delivery gates |
 | S035 | Вырезание файлов с индикацией в чёлке | `needs_verification` | S033, S025; installed Finder/accessibility/display matrix и окончательное подтверждение D-046 |
 | S036 | Пять последних записей History в меню | `needs_verification` | реализация и automated checks; installed-app typed target/keyboard/VoiceOver/Light-Dark matrix, release gate S031 сохранён |
-| S037 | Исправление раскладки по хоткею | `needs_verification` | D-064–D-067: mixed swap, input-stream Paste с AX-подтверждением, focus-owner target, Copy-proof выделения; Dev PASS в Claude Desktop/Notion/Raycast/Spotlight; installed Telegram/Codex/Safari, permissions/VoiceOver/macOS14 matrix открыта |
+| S037 | Исправление раскладки по хоткею | `needs_verification` | D-064–D-067: mixed swap, input-stream Paste с AX-подтверждением, focus-owner target, Copy-proof выделения; опубликовано в 1.0.23; Dev PASS в Claude Desktop/Notion/Raycast/Spotlight; installed 1.0.23 smoke, Telegram/Codex/Safari, permissions/VoiceOver/macOS14 matrix открыта |
 | S038 | Opt-in локальная диагностика | `needs_verification` | D-062 targetBundleID опубликован в v1.0.21; installed Settings/VoiceOver/Finder, correction smoke и реальный инцидент с заполненным полем открыты |
 | S039 | Дизайн панелей и общий выбор края экрана | `needs_verification` | 385 tests, signed universal Dev + strict codesign, native synthetic seam capture + elastic renders; повторная motion/display/accessibility приёмка открыта |
 
@@ -190,6 +184,8 @@ Smoke test подтвердил migration, search, text/image/rich-text paste и
 - Ограничение BL-006, отключение дисплея во время Top Notch reveal, принято и не блокирует S030.
 
 ## Последняя проверка
+
+- 2026-12-13: v1.0.23/build24 опубликован, Release/Pages SUCCESS; публичные ZIP/DMG checksums, stable alias, signing/notarization/Gatekeeper и Sparkle public-key signature PASS. Installed `/Applications` copy — та же сборка; smoke релизной сборки не выполнялся.
 
 - 2026-11-16: v1.0.21/build22 опубликован после recovery (нотариальный отказ Apple PLA 403 устранён принятием соглашения; повтор упавшего job разрешён пользователем). Release/Pages SUCCESS; публичные ZIP/DMG checksums, stable alias, codesign/stapler/Gatekeeper и независимая Sparkle Ed25519 проверка PASS. Installed update не выполнялся.
 
@@ -231,6 +227,6 @@ Smoke test подтвердил migration, search, text/image/rich-text paste и
 
 ## Следующее действие
 
-Обновить установленную Release до 1.0.21/build22 через Check for Updates или опубликованный DMG; проверить сохранение History/favorites, Accessibility и diagnostics opt-in после relaunch. Это отдельный installed-update gate, публикация его не закрывает.
+Установленная Release уже 1.0.23/build24; проверить в ней сохранение History/favorites, Accessibility и diagnostics opt-in. Это отдельный installed-update gate, публикация его не закрывает.
 
-После обновления проверить реальный Hex/right-Alt сценарий с текстовым буфером: возврат после диктовки не создаёт дубль, обычное повторное копирование захватывается (D-061). При следующем инциденте коррекции убедиться, что opt-in диагностика записывает targetBundleID целевого приложения (D-062). Реальный левый Option, цикл раскладок и Final Cut title/text fields acceptance S037 остаются открытыми. Опубликованные v1.0.21 tag/assets неизменяемы; исправления выходят новой версией.
+Проверить исправление раскладки в релизной сборке: Notion с быстрым повторным нажатием, Raycast, смешанное выделение, затем Codex/Telegram/Safari; при отказе снять журнал opt-in диагностики (D-064–D-067). Реальный Hex/right-Alt сценарий с текстовым буфером (D-061), запись targetBundleID при инциденте (D-062) и Final Cut title/text fields acceptance S037 остаются открытыми. Опубликованные v1.0.23 tag/assets неизменяемы; исправления выходят новой версией.
