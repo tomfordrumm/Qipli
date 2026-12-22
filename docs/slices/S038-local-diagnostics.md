@@ -64,3 +64,7 @@ Verification: full SwiftPM 372/372 и финальные focused 47/47 PASS. Reg
 ### 2026-11-18: причина потери слова и форма ответа Copy, D-063
 
 Отказ `wordProof` получает `wordReset` (класс события, удалившего непустой buffer) и `wordResetAgeMilliseconds`, оба поля дублируются в terminal `lastFailure`. Таймаут native Copy (`unavailable`) и смена владельца буфера (`stale`, check `clipboardOwned`) получают число изменений pasteboard, число items и наличие plain text. Поля аддитивные внутри schema v2, клавиши/key codes/text/representation types не записываются. Regression в LayoutCorrectionModelTests/LayoutCorrectionClipboardTests/LayoutCorrectionCoordinatorTests, полный SwiftPM 406/406. Installed trail с новыми полями не получен.
+
+### 2026-12-18: отменённые жесты, D-068
+
+Добавлена запись `trigger gestureCancelled` с закрытым классом события, отменившего левый Option. Клавиши и приложение не пишутся. Записи появляются и при обычных Option-сочетаниях: это ожидаемо и помогает отличить отменённый жест от ненажатого.

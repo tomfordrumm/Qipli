@@ -45,3 +45,10 @@
 - Решение на сейчас: не блокирует принятую S030 manual matrix; стабильный visible Stack уже проверяет display ID и переходит на fallback.
 - Следующее действие: при следующем изменении Top Notch lifecycle обработать screen change в состояниях `appearing` и `dismissing` и добавить deterministic transition test.
 - Ограничение: не менять StackSession или ordinary `⌘V` contracts ради этого edge case.
+
+## BL-007 — Исправление раскладки в терминалах
+
+- Связано с: S037, D-069, `CorrectionTerminalPolicy`.
+- Наблюдение: в терминале Shift+← не выделяет текст, поэтому исправление там отключено. Встроенные терминалы редакторов не распознаются по bundle ID.
+- Возможный путь: N×Backspace по physical-key buffer и ввод исправленного текста. Результат нельзя доказать через native Copy до удаления.
+- Следующее действие: отдельный срез с platform probe в Terminal/iTerm2 (zsh, readline, vim, ssh) и решением о допустимом риске.

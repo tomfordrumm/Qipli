@@ -51,6 +51,7 @@ private final class FakeNativeCorrection: LayoutCorrectionTransport {
     var onReplay: (() -> Void)?
     var onFinish: (() -> Void)?
     var onDispatchReturn: (() -> Void)?
+    var onConfirm: (() -> Void)?
     var prepared = 0, copies = 0, finishes = 0
     var pastes: [String] = []
     var replays: [(Int, String, String)] = []
@@ -58,7 +59,7 @@ private final class FakeNativeCorrection: LayoutCorrectionTransport {
     var confirmations = 0
     func confirmPaste(pid: pid_t, isFresh: () -> Bool) async throws -> CorrectionPasteConfirmation {
         guard isFresh() else { throw CorrectionAXError.stale }
-        confirmations += 1
+        confirmations += 1; onConfirm?()
         return confirmation
     }
     func setTrace(_ trace: CorrectionDiagnosticTrace?) {}
@@ -75,6 +76,7 @@ private final class FakeNativeCorrection: LayoutCorrectionTransport {
     func pasteSelection(_ text: String, pid: pid_t, isFresh: () -> Bool) async throws {
         guard isFresh() else { throw CorrectionAXError.stale }
         mutationBegan = true; pastes.append(text)
+        onDispatchReturn?()
     }
     func replay(originalText: String, text: String, pid: pid_t, isFresh: () -> Bool) async throws {
         guard isFresh() else { throw CorrectionAXError.stale }
@@ -340,8 +342,10 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
         defaults.set(true, forKey: LocalDiagnostics.preferenceKey)
         defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
         let logger = LocalDiagnostics(defaults: defaults, directory: root)
-        for phase in [DiagnosticStep.admission, .postDispatchValidation] {
-            for check in [DiagnosticCheck.inputEpoch, .modifierEpoch, .gateEpoch] {
+        // Input stops the operation only before Paste; a changed context stops it afterwards too.
+        for (phase, checks) in [(DiagnosticStep.admission, [DiagnosticCheck.inputEpoch, .modifierEpoch, .gateEpoch]),
+                                (.postDispatchValidation, [.contextChanged])] {
+            for check in checks {
                 let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
                 typed(ledger)
                 let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: ledger,
@@ -350,6 +354,7 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
                     switch check {
                     case .inputEpoch: ledger.invalidate()
                     case .modifierEpoch: ledger.noteModifierChange()
+                    case .contextChanged: coordinator.invalidate(reason: .applicationChanged)
                     default: coordinator.invalidateCyclePreservingWordBaseline()
                     }
                 }
@@ -368,6 +373,107 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
                 XCTAssertNotEqual(cause.expected, cause.observed)
                 XCTAssertEqual(native.replays.count, phase == .admission ? 0 : 1)
             }
+        }
+    }
+
+    func testInputAfterDispatchedPasteStillSwitchesLayout() async {
+        enum Input: CaseIterable { case typing, modifier, click }
+        for input in Input.allCases {
+            for selection in [false, true] {
+                for duringConfirmation in [false, true] {
+                    let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
+                    if selection { native.selectionEmpty = false; native.copied = "a" } else { typed(ledger) }
+                    var switched: [String] = []
+                    let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: ledger,
+                        selectSource: { switched.append($0); return true })
+                    let interrupt = {
+                        switch input {
+                        case .typing: self.typed(ledger); coordinator.invalidateCyclePreservingWordBaseline()
+                        case .modifier: ledger.noteModifierChange()
+                        case .click: ledger.resetWordMetadata(reason: .mouseDown); coordinator.invalidateCyclePreservingWordBaseline()
+                        }
+                    }
+                    if duringConfirmation { native.onConfirm = interrupt } else { native.onDispatchReturn = interrupt }
+                    let result = await trigger(coordinator)
+                    XCTAssertEqual(result, .completed(sourceID: "B"), "\(input)")
+                    XCTAssertEqual(switched, ["B"])
+                    XCTAssertEqual(native.pastes.count + native.replays.count, 1)
+                    // New text ends the cycle; a bare modifier does not.
+                    XCTAssertEqual(coordinator.hasCycle, input == .modifier)
+                }
+            }
+        }
+    }
+
+    func testChangedContextAfterDispatchedPasteNeverSwitchesLayout() async {
+        for duringConfirmation in [false, true] {
+            let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
+            typed(ledger)
+            let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: ledger,
+                selectSource: { _ in XCTFail("Changed context must not switch"); return true })
+            let change = { coordinator.invalidate(reason: .applicationChanged) }
+            if duringConfirmation { native.onConfirm = change } else { native.onDispatchReturn = change }
+            if case .failed = await trigger(coordinator) {} else { XCTFail() }
+            XCTAssertFalse(coordinator.hasCycle)
+        }
+    }
+
+    func testTerminalTargetIsDeniedBeforeAnyInput() async {
+        for bundleID in ["com.googlecode.iterm2", "com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"] {
+            let native = FakeNativeCorrection(), ledger = CorrectionInputLedger()
+            typed(ledger)
+            let coordinator = LayoutCorrectionCoordinator(transport: native, ledger: ledger,
+                selectSource: { _ in XCTFail("Terminal must not switch"); return true })
+            let result = await withCheckedContinuation { continuation in
+                coordinator.handleTrigger(targetPID: 77, targetBundleID: bundleID, sources: sources,
+                    currentSourceID: "A", mayRun: true) { continuation.resume(returning: $0) }
+            }
+            XCTAssertEqual(result, .denied("Layout correction isn't available in terminal apps."))
+            XCTAssertEqual(native.prepared + native.copies + native.pastes.count + native.replays.count, 0)
+            XCTAssertFalse(coordinator.isOperationActive)
+        }
+        XCTAssertFalse(CorrectionTerminalPolicy.isTerminal(bundleIdentifier: "com.openai.codex"))
+        XCTAssertFalse(CorrectionTerminalPolicy.isTerminal(bundleIdentifier: nil))
+    }
+
+    func testPasteConfirmationSettlesEarlyOnlyForAStableCaretPastTheSelectionStart() async throws {
+        enum Caret: CaseIterable { case oneShort, lateExact, backAtStart }
+        for behavior in Caret.allCases {
+            let board = NSPasteboard(name: .init("QipliSettledPasteTests.\(UUID())"))
+            defer { board.releaseGlobally() }
+            XCTAssertTrue(board.setString("synthetic original clipboard", forType: .string))
+            let client = NativeMetadataClient()
+            client.selectedRange = CFRange(location: 7, length: 6)
+            let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
+                frontmostPID: { 77 }, postEvent: { event, _, _ in
+                    guard event.type == .keyUp else { return }
+                    switch event.getIntegerValueField(.keyboardEventKeycode) {
+                    case Int64(kVK_ANSI_C):
+                        board.clearContents(); XCTAssertTrue(board.setString("ghbdtn", forType: .string))
+                    default:
+                        client.selectedRange = CFRange(location: behavior == .backAtStart ? 7 : 12, length: 0)
+                        if behavior == .lateExact {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                                client.selectedRange = CFRange(location: 13, length: 0)
+                            }
+                        }
+                    }
+                })
+            native.configurePasteboard(registerSelfWrite: { _ in }, beginCopy: {}, endCopy: {})
+            _ = try await native.prepare(pid: 77)
+            _ = try await native.copySelection(pid: 77, isFresh: { true })
+            try await native.pasteSelection("привет", pid: 77, isFresh: { true })
+            let began = ContinuousClock.now
+            let confirmation = try await native.confirmPaste(pid: 77, isFresh: { true })
+            let elapsed = ContinuousClock.now - began
+            XCTAssertEqual(confirmation, behavior == .lateExact ? .confirmed : .moved)
+            if behavior == .backAtStart {
+                XCTAssertGreaterThanOrEqual(elapsed, NativeLayoutCorrectionTransport.pasteConfirmationDeadline)
+            } else if behavior == .oneShort {
+                XCTAssertGreaterThanOrEqual(elapsed, NativeLayoutCorrectionTransport.pasteSettleQuiet)
+                XCTAssertLessThan(elapsed, NativeLayoutCorrectionTransport.pasteConfirmationDeadline)
+            }
+            await native.finish()
         }
     }
 

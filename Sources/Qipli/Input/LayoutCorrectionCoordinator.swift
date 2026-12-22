@@ -27,6 +27,8 @@ final class LayoutCorrectionCoordinator {
     private let selectSource: ((String) -> Bool)?
     private var cycle: Cycle?
     private var generation: UInt64 = 0
+    /// Changes only when the target, source, settings or listener changes, not on user input.
+    private var contextGeneration: UInt64 = 0
     private var operationID: UUID?
     private var observedIDs: [String] = []
     private var observedSource: String?
@@ -38,7 +40,9 @@ final class LayoutCorrectionCoordinator {
     }
     var hasCycle: Bool { cycle != nil }
     var isOperationActive: Bool { operationID != nil }
-    func invalidate(reason: DiagnosticWordReset) { generation &+= 1; cycle = nil; ledger.reset(reason: reason) }
+    func invalidate(reason: DiagnosticWordReset) {
+        generation &+= 1; contextGeneration &+= 1; cycle = nil; ledger.reset(reason: reason)
+    }
     func invalidateCyclePreservingWordBaseline() { generation &+= 1; cycle = nil }
     func sourceContextDidChange(sources: [CorrectionSource], currentSourceID: String?) {
         let ids = sources.filter(\.isEligible).map(\.id).sorted()
@@ -51,7 +55,7 @@ final class LayoutCorrectionCoordinator {
     /// `targetPID` owns keyboard focus. `wordPID` is the application the typed-word
     /// ledger was recorded for (the frontmost one); it differs while a non-activating
     /// panel such as Raycast is key. Shift+← and native Copy still verify the text.
-    func handleTrigger(targetPID: pid_t, wordPID: pid_t? = nil, sources: [CorrectionSource], currentSourceID: String?, mayRun: Bool,
+    func handleTrigger(targetPID: pid_t, wordPID: pid_t? = nil, targetBundleID: String? = nil, sources: [CorrectionSource], currentSourceID: String?, mayRun: Bool,
                        trigger: CorrectionTrigger? = nil, context: DiagnosticDetails? = nil,
                        completion: @escaping (LayoutCorrectionOutcome) -> Void) {
         let id = UUID(), began = DispatchTime.now().uptimeNanoseconds
@@ -63,6 +67,11 @@ final class LayoutCorrectionCoordinator {
         trace(.trigger, trigger == .leftOption ? .leftOptionTrigger : .shortcutTrigger, context)
         guard mayRun, operationID == nil else {
             trace(.finished, .inputBusy); completion(.denied("Another Qipli input action is active.")); return
+        }
+        guard !CorrectionTerminalPolicy.isTerminal(bundleIdentifier: targetBundleID) else {
+            trace(.admission, .unsupported, DiagnosticDetails(step: .admission, check: .terminalTarget, matches: false))
+            trace(.finished, .unsupported, DiagnosticDetails(dispatched: false, confirmed: false))
+            completion(.denied("Layout correction isn't available in terminal apps.")); return
         }
         let eligible = sources.filter(\.isEligible).sorted { $0.id < $1.id }
         guard eligible.count >= 2, let current = currentSourceID, eligible.contains(where: { $0.id == current }) else {
@@ -84,6 +93,19 @@ final class LayoutCorrectionCoordinator {
                 trace(.validation, .stale, DiagnosticDetails(step: validationStep, check: check,
                     expected: Int(clamping: expected), observed: Int(clamping: observed), matches: false,
                     inputGeneration: input.inputGeneration, gateGeneration: self.generation))
+                return false
+            }
+            return true
+        }
+        // After Paste is dispatched the text is already replaced, so further typing, clicks
+        // or modifiers must not leave it in the old layout (D-068). Only a changed target,
+        // source, settings or listener stops the operation.
+        let contextRevision = contextGeneration
+        let contextFresh = { [weak self] in
+            guard let self else { return false }
+            guard self.contextGeneration == contextRevision else {
+                trace(.validation, .stale, DiagnosticDetails(step: validationStep, check: .contextChanged,
+                    expected: Int(clamping: contextRevision), observed: Int(clamping: self.contextGeneration), matches: false))
                 return false
             }
             return true
@@ -171,11 +193,16 @@ final class LayoutCorrectionCoordinator {
                     try await transport.replay(originalText: next.inserted, text: mapped, pid: targetPID, isFresh: fresh)
                 }
                 validationStep = .postDispatchValidation
-                guard fresh() else { throw CorrectionAXError.stale }
+                guard contextFresh() else { throw CorrectionAXError.stale }
                 // The layout follows the text: it changes only after the target
                 // shows the paste or when the result cannot be observed (D-065).
-                let confirmation = try await transport.confirmPaste(pid: targetPID, isFresh: fresh)
-                guard fresh() else { throw CorrectionAXError.stale }
+                let confirmation = try await transport.confirmPaste(pid: targetPID, isFresh: contextFresh)
+                guard contextFresh() else { throw CorrectionAXError.stale }
+                // Text typed since the trigger ends the cycle: Shift+← would no longer select the insertion.
+                let interrupted = self.generation != revision || ledger.snapshot().inputGeneration != initialInput.inputGeneration
+                if interrupted {
+                    trace(.validation, .observed, DiagnosticDetails(step: .postDispatchValidation, check: .inputEpoch, matches: false))
+                }
                 if confirmation == .notApplied {
                     invalidate(reason: .correctionFinished)
                     trace(.finished, .unchanged, DiagnosticDetails(dispatched: true, confirmed: false))
@@ -189,6 +216,7 @@ final class LayoutCorrectionCoordinator {
                         invalidate(reason: .correctionFinished); trace(.finished, .switchFailed)
                         outcome = .failed("Text input was sent, but the keyboard layout could not be switched.")
                     } else {
+                        if interrupted { cycle = nil }
                         let expiryID = next.lastUsed
                         let expiryDelay = min(5_000_000_000, 30_000_000_000 - min(30_000_000_000, expiryID &- next.began))
                         Task { [weak self] in

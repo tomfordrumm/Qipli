@@ -6,6 +6,10 @@
 
 ## Текущее положение
 
+### S037/S038: раскладка после Paste, Backspace, Option и терминалы, 2026-12-18
+
+Ветка `feature/correction-reliability`, D-068/D-069, без публикации. Ввод после отправленной вставки больше не отменяет смену раскладки; Backspace убирает один символ слова; отпускание ранее нажатой клавиши не отменяет Option; в терминалах исправление отказывает до ввода; первое слово после ⌥Space (Raycast) не блокируется; отменённые жесты видны в opt-in журнале. Полный SwiftPM 420/420, unsigned universal Debug и Release, version/CI/release/privacy checks PASS. Installed проверка Chrome/Slack/Codex/Telegram/Raycast/iTerm2 открыта, S037/S038 остаются `needs_verification`.
+
 ### Выпуск 1.0.23/build24: опубликован
 
 [v1.0.23](https://github.com/tomfordrumm/Qipli/releases/tag/v1.0.23) публичен/latest с 2026-12-13 11:59 UTC, build marker24, tag/main SHA `c4b7958d77937e8f8f1ff905a69b3cf70e37b8d9`. Содержит D-064–D-067 ([PR #56](https://github.com/tomfordrumm/Qipli/pull/56)): смешанное выделение меняется по словам как в Punto; ⌘V идёт через input stream, раскладка переключается только если вставка не опровергнута AX; target — владелец фокуса клавиатуры, включая Raycast/Spotlight; выделение слова доказывается текстом Copy после стабилизации range. [Release PR #57](https://github.com/tomfordrumm/Qipli/pull/57), [exact-main CI](https://github.com/tomfordrumm/Qipli/actions/runs/48849685556) (вторая попытка: первой не достался macOS-раннер) и [release run 49105596889](https://github.com/tomfordrumm/Qipli/actions/runs/49105596889) SUCCESS после Environment approval пользователя. Скачанные ZIP/DMG checksums, stable alias, codesign/stapler/Gatekeeper и независимая CryptoKit проверка Sparkle-подписи PASS; публичный feed 1.0.23/build24 с immutable ZIP URL. Подробности в STATE-HISTORY.

@@ -70,6 +70,7 @@
 		A0010000000000000000009B /* LayoutCorrectionCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000009B /* LayoutCorrectionCoordinatorTests.swift */; };
 		A0010000000000000000009C /* LayoutCorrectionModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000009C /* LayoutCorrectionModelTests.swift */; };
 		A0010000000000000000009D /* CorrectionTriggerGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000009D /* CorrectionTriggerGesture.swift */; };
+		A001000000000000000000A0 /* CorrectionTerminalPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A002000000000000000000A0 /* CorrectionTerminalPolicy.swift */; };
 		A0010000000000000000009E /* LayoutCorrectionPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000009E /* LayoutCorrectionPreferencesTests.swift */; };
 		A0010000000000000000009F /* LayoutCorrectionClipboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0020000000000000000009F /* LayoutCorrectionClipboardTests.swift */; };
 		A001000000000000000000B1 /* PanelPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A002000000000000000000B1 /* PanelPreferences.swift */; };
@@ -154,6 +155,7 @@
 		A0020000000000000000009B /* LayoutCorrectionCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCorrectionCoordinatorTests.swift; sourceTree = "<group>"; };
 		A0020000000000000000009C /* LayoutCorrectionModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCorrectionModelTests.swift; sourceTree = "<group>"; };
 		A0020000000000000000009D /* CorrectionTriggerGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionTriggerGesture.swift; sourceTree = "<group>"; };
+		A002000000000000000000A0 /* CorrectionTerminalPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionTerminalPolicy.swift; sourceTree = "<group>"; };
 		A0020000000000000000009E /* LayoutCorrectionPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCorrectionPreferencesTests.swift; sourceTree = "<group>"; };
 		A0020000000000000000009F /* LayoutCorrectionClipboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCorrectionClipboardTests.swift; sourceTree = "<group>"; };
 		A002000000000000000000B1 /* PanelPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelPreferences.swift; sourceTree = "<group>"; };
@@ -235,6 +237,7 @@
 				A00200000000000000000098 /* LayoutCorrectionCoordinator.swift */,
                 D60200000000000000000001 /* NativeLayoutCorrectionTransport.swift */,
 				A0020000000000000000009D /* CorrectionTriggerGesture.swift */,
+				A002000000000000000000A0 /* CorrectionTerminalPolicy.swift */,
 			);
 			path = Input;
 			sourceTree = "<group>";
@@ -512,6 +515,7 @@
 				A00100000000000000000098 /* LayoutCorrectionCoordinator.swift in Sources */,
                 D60100000000000000000001 /* NativeLayoutCorrectionTransport.swift in Sources */,
 				A0010000000000000000009D /* CorrectionTriggerGesture.swift in Sources */,
+				A001000000000000000000A0 /* CorrectionTerminalPolicy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
