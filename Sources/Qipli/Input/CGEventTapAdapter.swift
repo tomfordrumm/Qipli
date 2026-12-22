@@ -238,7 +238,7 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
     }
 
     /// Bounded physical-key accounting. No AX, TIS, Unicode event payload or I/O.
-    private func observeCorrectionEvent(type: CGEventType, event: CGEvent) {
+    func observeCorrectionEvent(type: CGEventType, event: CGEvent) {
         if SyntheticEventMarker.isQipliSynthetic(
             sourceUserData: event.getIntegerValueField(.eventSourceUserData)
         ) { return }
@@ -253,18 +253,23 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
             let enabled = correctionEnabled
             let trigger = correctionTrigger
             correctionSettingsLock.unlock()
+            let wasHeld = correctionGesture.leftOptionHeld
             let shouldTrigger = correctionGesture.flagsChanged(
                 keyCode: keyCode, flags: event.flags, trigger: trigger, enabled: enabled
             )
             correctionLedger.setLeftOption(correctionGesture.leftOptionHeld)
             if shouldTrigger {
                 DispatchQueue.main.async { [weak self] in self?.onCorrectionTrigger?() }
+            } else if wasHeld, !correctionGesture.leftOptionHeld, enabled, trigger == .leftOption,
+                      let cancellation = correctionGesture.cancellation {
+                diagnostics?.record(stage: .trigger, reason: .gestureCancelled,
+                    details: DiagnosticDetails(gestureCancel: cancellation))
             }
             if keyCode != Int64(kVK_Option), isCorrectionEnabledForInput {
                 scheduleCorrectionInvalidation(preserveWordBaseline: true)
             }
         case .keyDown:
-            if correctionGesture.keyDown() {
+            if correctionGesture.keyDown(keyCode: keyCode) {
                 if isCorrectionEnabledForInput {
                     let metadata = correctionClassifier.metadata(keyCode: keyCode, flags: event.flags)
                     if metadata.uncertain { correctionLedger.markCompositionUncertain(reason: .shortcut) }
@@ -291,6 +296,11 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
             }
             let metadata = correctionClassifier.metadata(keyCode: keyCode, flags: event.flags)
             let timestamp = event.timestamp
+            if keyCode == Int64(kVK_Delete), !event.flags.contains(.maskShift),
+               correctionLedger.deleteBackward(timestamp: timestamp, sourceID: metadata.sourceID, targetPID: metadata.pid) {
+                scheduleCorrectionInvalidation(preserveWordBaseline: false)
+                return
+            }
             correctionLedger.noteKeyDown(timestamp: timestamp, sourceID: metadata.sourceID,
                 targetPID: metadata.pid, expectedUTF16Units: metadata.units,
                 isSpace: metadata.isSpace, isExternal: true,
@@ -306,7 +316,7 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
                 scheduleCorrectionInvalidation(preserveWordBaseline: true)
             }
         case .keyUp:
-            correctionGesture.keyUp()
+            correctionGesture.keyUp(keyCode: keyCode)
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             diagnostics?.record(stage: .inputListener, reason: type == .tapDisabledByTimeout ? .tapTimeout : .tapDisabled)
             correctionLedger.resetWordMetadata(reason: .listenerInterrupted)

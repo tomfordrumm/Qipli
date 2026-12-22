@@ -61,7 +61,7 @@ protocol LayoutCorrectionTransport: AnyObject {
     func pasteSelection(_ text: String, pid: pid_t, isFresh: () -> Bool) async throws
     func replay(originalText: String, text: String, pid: pid_t, isFresh: () -> Bool) async throws
     /// Waits for the dispatched Paste to show in the AX selected range. Throws only
-    /// when the target or input context changed; unreadable AX is `unverifiable`.
+    /// when the target or correction context changed; unreadable AX is `unverifiable`.
     func confirmPaste(pid: pid_t, isFresh: () -> Bool) async throws -> CorrectionPasteConfirmation
     func finish() async
     func setTrace(_ trace: CorrectionDiagnosticTrace?)
@@ -77,6 +77,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     private struct PendingPaste { let before: CFRange; let caret: Int }
     private var pendingPaste: PendingPaste?
     static let pasteConfirmationDeadline: Duration = .milliseconds(500)
+    static let pasteSettleQuiet: Duration = .milliseconds(60)
     private struct Focus: @unchecked Sendable {
         let element: AXUIElement
         let selection: CFRange?
@@ -252,7 +253,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
         }
         pendingPaste = nil
         let deadline = ContinuousClock.now.advanced(by: Self.pasteConfirmationDeadline)
-        var polls = 0
+        var polls = 0, last: CFRange?, lastChange = ContinuousClock.now
         func details(_ observed: CFRange?, matches: Bool) -> DiagnosticDetails {
             DiagnosticDetails(step: .waitPaste, check: .pasteCaret, rangeLocation: pending.caret, rangeLength: 0,
                 selectionLocation: observed?.location, selectionLength: observed?.length, matches: matches, iteration: polls)
@@ -276,7 +277,16 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
                 trace?(.postcondition, .passed, details(current, matches: true))
                 return .confirmed
             }
-            if ContinuousClock.now >= deadline {
+            let now = ContinuousClock.now
+            if current.location != last?.location || current.length != last?.length { last = current; lastChange = now }
+            // Chrome and Slack can report a caret next to the expected one. A collapsed caret past
+            // the start of the replaced selection that stays put is the final result; waiting
+            // longer only delays the layout switch (D-068).
+            if current.length == 0, current.location > pending.before.location, now - lastChange >= Self.pasteSettleQuiet {
+                trace?(.postcondition, .mismatch, details(current, matches: false))
+                return .moved
+            }
+            if now >= deadline {
                 let unchanged = current.location == pending.before.location && current.length == pending.before.length
                 trace?(.postcondition, unchanged ? .unchanged : .mismatch, details(current, matches: false))
                 return unchanged ? .notApplied : .moved

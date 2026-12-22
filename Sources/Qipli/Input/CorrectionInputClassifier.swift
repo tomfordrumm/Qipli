@@ -33,6 +33,8 @@ final class CorrectionInputClassifier: @unchecked Sendable {
         if flags.contains(.maskShift) { level |= 1 }
         if flags.contains(.maskAlphaShift) { level |= 2 }
         if flags.contains(.maskAlternate) {
+            // Option-Space is a launcher shortcut or a no-break space, never a dead key.
+            if keyCode == 49 { return (sourceID, targetPID, nil, false, false) }
             // Printable Option chords and possible dead-key paths are not admitted
             // as fresh word input; navigation/editing and Cmd/Ctrl chords are benign.
             let hasStaticOutput = table[CorrectionPhysicalKey(keyCode: UInt16(keyCode), level: level)] != nil

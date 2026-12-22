@@ -313,6 +313,22 @@ final class CorrectionInputLedger: @unchecked Sendable {
         }
     }
 
+    /// Plain Backspace removes the last typed unit and keeps the rest of the word (D-068).
+    /// Returns false when nothing provable remains; the caller then resets the word as before.
+    /// Native Copy still has to match the remaining word before any replacement.
+    func deleteBackward(timestamp: UInt64, sourceID: String, targetPID: pid_t) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !blocked, !compositionUncertain, capturedSourceID == sourceID, capturedPID == targetPID,
+              timestamp >= lastTimestamp, timestamp - lastTimestamp < Self.wordLifetimeNanoseconds,
+              Int(wordUTF16Units) == keys.count, keys.count > (trailingSpaces > 0 ? 0 : 1) else { return false }
+        if trailingSpaces > 0 { trailingSpaces -= 1 }
+        else { keys.removeLast(); wordUTF16Units -= 1 }
+        if totalUTF16Units > 0 { totalUTF16Units -= 1 }
+        generation &+= 1; inputGeneration &+= 1
+        lastTimestamp = timestamp
+        return true
+    }
+
     func invalidate(reason: DiagnosticWordReset = .other) {
         lock.lock(); defer { lock.unlock() }
         noteWordLoss(reason)

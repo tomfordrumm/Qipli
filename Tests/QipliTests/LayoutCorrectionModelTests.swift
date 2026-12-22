@@ -84,6 +84,110 @@ final class LayoutCorrectionModelTests: XCTestCase {
         XCTAssertEqual(CGEventTapAdapter.wordResetReason(keyCode: Int64(kVK_F5)), .nonTextKey)
     }
 
+    func testBackspaceRemovesOneTypedUnitAndKeepsTheWord() {
+        let ledger = CorrectionInputLedger()
+        let keys = (0..<3).map { CorrectionPhysicalKey(keyCode: UInt16($0), level: 0) }
+        let now = DispatchTime.now().uptimeNanoseconds
+        func type(_ key: CorrectionPhysicalKey?, at time: UInt64? = nil) {
+            ledger.noteKeyDown(timestamp: time ?? now, sourceID: "A", targetPID: 42,
+                expectedUTF16Units: 1, isSpace: key == nil, isExternal: true, physicalKey: key)
+        }
+        func back(_ source: String = "A", pid: pid_t = 42, at time: UInt64? = nil) -> Bool {
+            ledger.deleteBackward(timestamp: time ?? now, sourceID: source, targetPID: pid)
+        }
+        keys.forEach { type($0) }; type(nil)
+        let generation = ledger.snapshot().inputGeneration
+        XCTAssertTrue(back()) // the trailing space goes first
+        XCTAssertEqual(ledger.snapshot().trailingSpaces, 0)
+        XCTAssertEqual(ledger.recentKeys(now: now), keys)
+        XCTAssertGreaterThan(ledger.snapshot().inputGeneration, generation)
+        XCTAssertTrue(back())
+        XCTAssertEqual(ledger.recentKeys(now: now), Array(keys.prefix(2)))
+        XCTAssertNil(ledger.lastWordLoss())
+        type(keys[0]) // retyping continues the same word
+        XCTAssertEqual(ledger.recentKeys(now: now), [keys[0], keys[1], keys[0]])
+        XCTAssertFalse(back("B")); XCTAssertFalse(back(pid: 43))
+        XCTAssertFalse(back(at: now + CorrectionInputLedger.wordLifetimeNanoseconds))
+        XCTAssertTrue(back()); XCTAssertTrue(back())
+        // Deleting the whole word is a loss: text further left was never observed.
+        XCTAssertFalse(back())
+        ledger.reset(); XCTAssertFalse(back())
+        type(keys[0]); type(keys[1]); ledger.markCompositionUncertain(); XCTAssertFalse(back())
+    }
+
+    @MainActor
+    func testEventTapTrimsBackspaceAndLogsCancelledOptionGestures() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "QipliGestureTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: LocalDiagnostics.preferenceKey)
+        defer { try? FileManager.default.removeItem(at: root); defaults.removePersistentDomain(forName: suite) }
+        let logger = LocalDiagnostics(defaults: defaults, directory: root)
+        let adapter = CGEventTapAdapter()
+        adapter.diagnostics = logger
+        adapter.installCorrectionSettings(enabled: true, trigger: .leftOption)
+        adapter.updateCorrectionContext(source: source("A", [(0, 0, "a"), (1, 0, "s")]), targetPID: 42, sourceID: "A", enabled: true)
+        func send(_ type: CGEventType, _ key: Int, _ flags: CGEventFlags = []) throws {
+            let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: type != .keyUp))
+            event.type = type; event.flags = flags
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            adapter.observeCorrectionEvent(type: type, event: event)
+        }
+        func press(_ key: Int, _ flags: CGEventFlags = []) throws { try send(.keyDown, key, flags); try send(.keyUp, key, flags) }
+        let a = CorrectionPhysicalKey(keyCode: 0, level: 0), s = CorrectionPhysicalKey(keyCode: 1, level: 0)
+        try XCTSkipIf(IsSecureEventInputEnabled(), "Secure Input suppresses the observed stream")
+
+        try press(0); try press(1); try press(1); try press(kVK_Delete)
+        XCTAssertEqual(adapter.correctionLedger.recentKeys(), [a, s])
+        try press(kVK_ForwardDelete)
+        XCTAssertTrue(adapter.correctionLedger.recentKeys().isEmpty)
+        try press(0); try press(1); try press(kVK_Delete, .maskShift)
+        XCTAssertTrue(adapter.correctionLedger.recentKeys().isEmpty)
+
+        // Rollover triggers silently; an Option chord is cancelled and leaves a key-free record.
+        let triggered = expectation(description: "rollover triggers"); adapter.onCorrectionTrigger = { triggered.fulfill() }
+        try send(.keyDown, 0); try send(.flagsChanged, kVK_Option, .maskAlternate)
+        try send(.keyUp, 0, .maskAlternate); try send(.flagsChanged, kVK_Option)
+        wait(for: [triggered], timeout: 1)
+        adapter.onCorrectionTrigger = { XCTFail("Chord must not trigger") }
+        try send(.flagsChanged, kVK_Option, .maskAlternate); try press(0, .maskAlternate); try send(.flagsChanged, kVK_Option)
+        logger.flush()
+        let rows = try Data(contentsOf: root.appendingPathComponent("diagnostics-0.jsonl")).split(separator: 10)
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let records = try rows.map { try decoder.decode(DiagnosticRecord.self, from: Data($0)) }
+        let cancelled = records.filter { $0.reason == .gestureCancelled }
+        XCTAssertEqual(cancelled.map { $0.details?.gestureCancel }, [.keyDown])
+        XCTAssertEqual(cancelled.first?.stage, .trigger)
+    }
+
+    @MainActor
+    func testWordTypedAfterOptionSpaceLauncherIsAdmittedButDeadKeysStillBlock() throws {
+        try XCTSkipIf(IsSecureEventInputEnabled(), "Secure Input suppresses the observed stream")
+        func admitted(after chord: [Int]) throws -> [CorrectionPhysicalKey] {
+            let adapter = CGEventTapAdapter()
+            adapter.installCorrectionSettings(enabled: true, trigger: .leftOption)
+            adapter.updateCorrectionContext(source: source("A", [(0, 0, "a"), (1, 0, "s"), (49, 0, " ")]),
+                targetPID: 42, sourceID: "A", enabled: true)
+            func send(_ type: CGEventType, _ key: Int, _ flags: CGEventFlags = []) throws {
+                let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: type != .keyUp))
+                event.type = type; event.flags = flags
+                event.timestamp = DispatchTime.now().uptimeNanoseconds
+                adapter.observeCorrectionEvent(type: type, event: event)
+            }
+            // Return empties the buffer, then the launcher chord opens a panel.
+            try send(.keyDown, 0); try send(.keyUp, 0); try send(.keyDown, kVK_Return); try send(.keyUp, kVK_Return)
+            try send(.flagsChanged, kVK_Option, .maskAlternate)
+            for key in chord { try send(.keyDown, key, .maskAlternate); try send(.keyUp, key, .maskAlternate) }
+            try send(.flagsChanged, kVK_Option)
+            for key in [0, 1] { try send(.keyDown, key); try send(.keyUp, key) }
+            return adapter.correctionLedger.recentKeys()
+        }
+        let word = [CorrectionPhysicalKey(keyCode: 0, level: 0), CorrectionPhysicalKey(keyCode: 1, level: 0)]
+        XCTAssertEqual(try admitted(after: [kVK_Space]), word)
+        XCTAssertEqual(try admitted(after: [kVK_ANSI_E]), [])
+        XCTAssertEqual(try admitted(after: [kVK_ANSI_E, kVK_Space]), [], "A pending dead key stays uncertain")
+    }
+
     func testMapperPreservesUnmappedUnicodeButRefusesCharactersOwnedByForeignSource() throws {
         let a = source("A", [(0, 0, "g"), (1, 0, "h"), (2, 0, "b")])
         let b = source("B", [(0, 0, "п"), (1, 0, "р"), (2, 0, "и")])
@@ -344,8 +448,8 @@ final class LayoutCorrectionModelTests: XCTestCase {
         var key = CorrectionTriggerGesture()
         _ = key.flagsChanged(keyCode: Int64(kVK_Option), flags: .maskAlternate,
             trigger: .leftOption, enabled: true)
-        XCTAssertTrue(key.keyDown())
-        key.keyUp()
+        XCTAssertTrue(key.keyDown(keyCode: 0))
+        key.keyUp(keyCode: 0)
         XCTAssertFalse(key.flagsChanged(keyCode: Int64(kVK_Option), flags: [],
             trigger: .leftOption, enabled: true))
 
@@ -363,6 +467,26 @@ final class LayoutCorrectionModelTests: XCTestCase {
             trigger: .leftOption, enabled: true))
         XCTAssertFalse(rightFirst.flagsChanged(keyCode: Int64(kVK_Option), flags: [],
             trigger: .leftOption, enabled: true))
+    }
+
+    func testReleasingAKeyPressedBeforeOptionDoesNotCancelGesture() {
+        func release(_ events: (inout CorrectionTriggerGesture) -> Void, before: Int64? = nil) -> (Bool, DiagnosticGestureCancel?) {
+            var gesture = CorrectionTriggerGesture()
+            if let before { XCTAssertFalse(gesture.keyDown(keyCode: before)) }
+            _ = gesture.flagsChanged(keyCode: Int64(kVK_Option), flags: .maskAlternate, trigger: .leftOption, enabled: true)
+            events(&gesture)
+            let fired = gesture.flagsChanged(keyCode: Int64(kVK_Option), flags: [], trigger: .leftOption, enabled: true)
+            return (fired, gesture.cancellation)
+        }
+        let rollover = release({ $0.keyUp(keyCode: 1) }, before: 1)
+        XCTAssertTrue(rollover.0); XCTAssertNil(rollover.1)
+        // A release whose press was never seen belongs to a chord consumed by another tap.
+        let orphan = release({ $0.keyUp(keyCode: 2) }, before: 1)
+        XCTAssertFalse(orphan.0); XCTAssertEqual(orphan.1, .keyUp)
+        let repeated = release({ $0.keyUp(keyCode: 1); $0.keyUp(keyCode: 1) }, before: 1)
+        XCTAssertFalse(repeated.0)
+        let chord = release({ _ = $0.keyDown(keyCode: 3); $0.keyUp(keyCode: 3) })
+        XCTAssertFalse(chord.0); XCTAssertEqual(chord.1, .keyDown)
     }
 
     func testPreexistingCapsLockAllowsStandaloneOptionButModifierTransitionCancelsIt() {

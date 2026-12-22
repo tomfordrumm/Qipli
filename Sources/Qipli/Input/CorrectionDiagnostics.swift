@@ -29,6 +29,7 @@ enum DiagnosticCheck: String, Codable, Sendable {
     case clipboardByteLimit, clipboardCopy, clipboardUnchanged, clipboardWrite, clipboardOwned, clipboardRestored
     case eventCreation, pasteCount, pasteCaret, pasteText, finalTarget, finalText, finalRange
     case inputEpoch, modifierEpoch, gateEpoch, compositionCertain, cycleAge, cycleSources, cycleSource, cycleTarget, cycleRange, cycleText
+    case terminalTarget
     case currentSource, mappingSource, sourceExists, sourceEnabled, sourceSelectable, sourceConfirmed, deadline
 }
 enum DiagnosticValueType: String, Codable, Sendable { case missing, string, number, boolean, array, axElement, axValue, data, other }
@@ -40,6 +41,9 @@ enum DiagnosticWordReset: String, Codable, Sendable {
     case sourceChanged, applicationChanged, secureInput, settingsChanged, listenerInterrupted
     case correctionFinished, composition, targetChanged, wordLimit, other
 }
+
+/// Why a left-Option press did not trigger a correction. Event class only, never the key.
+enum DiagnosticGestureCancel: String, Codable, Sendable { case keyDown, keyUp, mouseDown, otherModifier, modifierAlreadyHeld }
 
 struct DiagnosticDetails: Codable, Sendable {
     var step: DiagnosticStep? = nil
@@ -73,6 +77,7 @@ struct DiagnosticDetails: Codable, Sendable {
     var wordAgeMilliseconds: UInt64? = nil
     var wordReset: DiagnosticWordReset? = nil
     var wordResetAgeMilliseconds: UInt64? = nil
+    var gestureCancel: DiagnosticGestureCancel? = nil
     var inputGeneration: UInt64? = nil
     var gateGeneration: UInt64? = nil
     var blocked: Bool? = nil

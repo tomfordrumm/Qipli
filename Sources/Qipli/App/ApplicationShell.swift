@@ -586,6 +586,7 @@ final class ApplicationShell: NSObject {
         coordinator.handleTrigger(
             targetPID: targetPID,
             wordPID: target.frontmostPID,
+            targetBundleID: target.bundleIdentifier,
             sources: layoutCorrectionSourceCatalog.sources.compactMap(\.source),
             currentSourceID: layoutCorrectionSourceCatalog.currentSourceID,
             mayRun: mayRun,
