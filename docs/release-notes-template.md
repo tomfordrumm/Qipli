@@ -35,10 +35,11 @@ Source code and license: https://github.com/tomfordrumm/Qipli
 
 ## Changes
 
-- Keyboard layout correction now switches the layout only after the app shows the corrected text. Previously some apps (for example Codex and Claude) could ignore the paste while the layout still switched, leaving the word unchanged. If an app does not accept the corrected text, Qipli now leaves the text and layout unchanged and shows an error. The paste is sent like a regular keystroke.
-- Layout correction works in panels that take keyboard focus without becoming the active app, such as Raycast and Spotlight.
-- Correcting the last typed word is more reliable in editors such as Notion that select text slowly or report selection positions differently: Qipli now waits for the whole word to be selected and checks the copied text before replacing it.
-- A selection that mixes both layouts, such as `hello руддщ`, is now converted word by word to the opposite layout instead of being refused. Pressing the trigger again restores the original text. This applies when exactly two keyboard layouts are enabled.
-- Opt-in local correction diagnostics now also record whether the paste was confirmed and how the selection changed (positions and counts only). Diagnostics remain off by default and local-only, and never record clipboard content, keys, or text.
+- Keyboard layout correction now switches the layout even if you keep typing, click, or press Shift right after the text is corrected. Previously the text could change while the layout stayed the same, most often in Chrome and Slack. The switch is also faster when an app reports the caret one position away from where Qipli expects it.
+- Backspace no longer makes Qipli forget the word you are typing. Remove a typo or a trailing space and correct the rest of the word as usual.
+- The left Option trigger works when you press it before fully releasing the last letter, which is common in fast typing.
+- The first word typed after opening Raycast or another panel with Option-Space can now be corrected.
+- Layout correction is turned off in terminal apps such as Terminal, iTerm2, Ghostty and Warp, where it could type stray characters into the command line instead of replacing the word. Qipli now shows a message and leaves the command line alone. Terminals embedded in code editors are not detected.
+- Opt-in local correction diagnostics now also record why an Option press did not trigger a correction (the kind of event only). Diagnostics remain off by default and local-only, and never record clipboard content, keys, or text.
 
 Existing History, favorites, shortcuts, and preferences are retained. This release does not change the database schema or permission requirements.
