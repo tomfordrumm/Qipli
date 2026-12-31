@@ -107,7 +107,7 @@ final class PanelController {
 
     func showHistory() {
         cancelHistoryPasteTransaction()
-        restoreHistoryPanelPresentation()
+        historyPresentation.restore(panel: historyPanel)
         _ = permissionService.refresh()
         let isFreshPresentation = historyPanel?.isVisible != true
         if isFreshPresentation {
@@ -140,15 +140,8 @@ final class PanelController {
             reduceMotion: reduceMotion
         )
         topNotchInteractionBridge.resetViewportToStart()
-        present(
-            panel,
-            requestSearchFocus: true,
-            preserveFrame: true,
-            afterPresent: { [weak self, weak panel] in
-                guard let self, let panel else { return }
-                self.historyPresentation.animatePresentation(panel: panel, token: presentation)
-            }
-        )
+        present(panel)
+        historyPresentation.animatePresentation(panel: panel, token: presentation)
     }
 
     /// Builds the reusable Top Notch History surface after startup data has
@@ -187,7 +180,6 @@ final class PanelController {
             configureCompactPanel(panel, surface: stackSurface, geometry: geometry)
             panel.orderFrontRegardless()
         } else {
-            stackPresentation.updateGeometry(geometry)
             refreshStackPanelFrame()
             panel.orderFrontRegardless()
         }
@@ -214,7 +206,6 @@ final class PanelController {
             configureCompactPanel(panel, surface: finderCutSurface, geometry: geometry)
             panel.orderFrontRegardless()
         } else {
-            finderCutPresentation.updateGeometry(geometry)
             refreshFinderCutPanelFrame()
             panel.orderFrontRegardless()
         }
@@ -293,7 +284,6 @@ final class PanelController {
     }
 
     func dismissFinderCutPanel() {
-        guard finderCutPresentation.state != .hidden else { return }
         finderCutPresentation.requestDismissal()
     }
 
@@ -324,7 +314,6 @@ final class PanelController {
 
     private func pasteHistoryEntry(_ entry: HistoryEntry, mode: HistoryPasteMode = .rich) {
         finderCutSessionController.cancel()
-        pendingHistoryPasteEntryID = nil
         guard historyPasteTransactionID == nil else { return }
         let transactionID = UUID()
         historyPasteTransactionID = transactionID
@@ -333,7 +322,7 @@ final class PanelController {
             target: historyPasteTarget,
             mode: mode,
             concealPanel: { [weak self] in self?.concealHistoryForPaste() },
-            closePanel: { [weak self] in self?.dismissHistoryForPaste() },
+            closePanel: { [weak self] in self?.hideHistoryPanel() },
             completion: { [weak self] result in
                 guard let self, self.historyPasteTransactionID == transactionID else { return }
                 self.historyPasteTransactionID = nil
@@ -346,6 +335,9 @@ final class PanelController {
                 case let .failure(failure):
                     self.historyViewModel.recordPasteFailure(failure)
                     self.reopenHistoryAfterPasteFailure()
+                    Task { @MainActor [weak self] in
+                        await self?.historyViewModel.refreshReferenceMetadata(id: entry.id)
+                    }
                 }
             }
         )
@@ -359,10 +351,6 @@ final class PanelController {
         historyPanel?.alphaValue = 0
         historyPanel?.ignoresMouseEvents = true
         historyViewModel.beginPaste()
-    }
-
-    private func dismissHistoryForPaste() {
-        hideHistoryPanel()
     }
 
     private func cancelHistory() {
@@ -395,12 +383,11 @@ final class PanelController {
         }
         historyPasteExecutor.cancelActivePaste()
         historyPasteTransactionID = nil
-        historyViewModel.endPaste()
-        restoreHistoryPanelPresentation()
+        historyPresentation.restore(panel: historyPanel)
     }
 
     private func reopenHistoryAfterPasteFailure() {
-        restoreHistoryPanelPresentation()
+        historyPresentation.restore(panel: historyPanel)
         guard let historyPanel else { return }
         if historyPanel.isVisible {
             if !historyPanel.isKeyWindow {
@@ -409,11 +396,7 @@ final class PanelController {
             }
             return
         }
-        present(
-            historyPanel,
-            requestSearchFocus: true,
-            preserveFrame: true
-        )
+        present(historyPanel)
     }
 
     private func hideHistoryPanel(completion: @escaping () -> Void = {}) {
@@ -432,101 +415,58 @@ final class PanelController {
         )
     }
 
-    private func restoreHistoryPanelPresentation() {
-        historyPresentation.restore(panel: historyPanel)
-    }
-
-    private func makePanel<Content: View>(
-        kind: PanelKind,
-        @ViewBuilder content: () -> Content
-    ) -> NSPanel {
-        let configuration = PanelWindowConfiguration.make(for: kind)
-        let panel: NSPanel
-        if kind == .topNotchHistory {
-            panel = TopNotchHistoryPanel(
-                contentRect: configuration.contentRect,
-                styleMask: configuration.styleMask,
-                backing: .buffered,
-                defer: false
-            )
-        } else if kind == .pasteStack {
-            panel = TopNotchPasteStackPanel(
-                contentRect: configuration.contentRect,
-                styleMask: configuration.styleMask,
-                backing: .buffered,
-                defer: false
-            )
-        } else {
-            panel = NSPanel(
-                contentRect: configuration.contentRect,
-                styleMask: configuration.styleMask,
-                backing: .buffered,
-                defer: false
-            )
-        }
+    private func makeHistoryPanel() -> NSPanel {
+        let configuration = PanelWindowConfiguration.make(for: .topNotchHistory)
+        let panel = TopNotchHistoryPanel(
+            contentRect: configuration.contentRect,
+            styleMask: configuration.styleMask,
+            backing: .buffered,
+            defer: false
+        )
         configuration.applyPresentation(to: panel)
+        let content = TopNotchHistoryShelfView(
+            viewModel: self.historyViewModel,
+            permissionService: self.permissionService,
+            layoutModel: self.topNotchLayoutModel,
+            openAccessibilitySettings: self.openAccessibilitySettings,
+            pasteEntry: { [weak self] id, mode in self?.requestPasteHistoryEntry(id: id, mode: mode) },
+            close: { [weak self] in self?.cancelHistory() },
+            interactionBridge: self.topNotchInteractionBridge
+        )
         let surface = materialProvider.install(
-            content: NSHostingView(rootView: content()),
+            content: NSHostingView(rootView: content),
             in: panel,
-            opaqueBackground: kind == .topNotchHistory || kind == .pasteStack ? .black : nil,
-            opaqueSurface: kind == .topNotchHistory || kind == .pasteStack
-                ? TopNotchHistorySurfaceView()
-                : nil
+            opaqueBackground: .black,
+            opaqueSurface: TopNotchHistorySurfaceView()
         )
         configuration.applySurfacePresentation(to: surface)
-        if kind == .topNotchHistory || kind == .pasteStack {
-            // The expanded shelf is the notch overlay, not a window below it:
-            // keep it above the menu bar and let the black surface meet the
-            // hardware camera area directly.
-            panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
-            surface.layer?.cornerRadius = 0
-            panel.hasShadow = false
-            if kind == .topNotchHistory {
-                historyPresentation.attach(surface: surface as? TopNotchHistorySurfaceView)
-            }
+        // Keep the black shelf above the menu bar, flush with the hardware camera area.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        surface.layer?.cornerRadius = 0
+        panel.hasShadow = false
+        historyPresentation.attach(surface: surface as? TopNotchHistorySurfaceView)
+        panel.onCancel = { [weak self] in
+            self?.scheduleHistoryCancellation()
         }
-
-        switch kind {
-        case .topNotchHistory:
-            (panel as? TopNotchHistoryPanel)?.onCancel = { [weak self] in
-                self?.scheduleHistoryCancellation()
+        let panelDelegate = HistoryPanelDelegate(
+            cancel: { [weak self] in self?.cancelHistory() },
+            passiveDismiss: { [weak self] in self?.passiveDismissHistory() },
+            didBecomeKey: { [weak self] in self?.historyViewModel.requestSearchFocus() }
+        )
+        panel.delegate = panelDelegate
+        historyPanelDelegate = panelDelegate
+        historyKeyboardMonitor = HistoryPanelKeyboardMonitor(
+            panel: panel,
+            selectionAxis: panelEdge.isVertical ? .vertical : .horizontal
+        ) { [weak self] action in
+            self?.handleHistoryKeyAction(action) ?? false
+        }
+        if configuration.dismissesOnOutsideClick {
+            historyOutsideClickMonitor = HistoryPanelOutsideClickMonitor(panel: panel) { [weak self] in
+                self?.passiveDismissHistory()
             }
-            let panelDelegate = HistoryPanelDelegate(
-                cancel: { [weak self] in self?.cancelHistory() },
-                passiveDismiss: { [weak self] in self?.passiveDismissHistory() },
-                didBecomeKey: { [weak self] in self?.historyViewModel.requestSearchFocus() }
-            )
-            panel.delegate = panelDelegate
-            historyPanelDelegate = panelDelegate
-            historyKeyboardMonitor = HistoryPanelKeyboardMonitor(
-                panel: panel,
-                selectionAxis: panelEdge.isVertical ? .vertical : .horizontal
-            ) { [weak self] action in
-                self?.handleHistoryKeyAction(action) ?? false
-            }
-            if configuration.dismissesOnOutsideClick {
-                historyOutsideClickMonitor = HistoryPanelOutsideClickMonitor(panel: panel) { [weak self] in
-                    self?.passiveDismissHistory()
-                }
-            }
-        case .pasteStack:
-            break
         }
         return panel
-    }
-
-    private func makeHistoryPanel() -> NSPanel {
-        makePanel(kind: .topNotchHistory) {
-            TopNotchHistoryShelfView(
-                viewModel: self.historyViewModel,
-                permissionService: self.permissionService,
-                layoutModel: self.topNotchLayoutModel,
-                openAccessibilitySettings: self.openAccessibilitySettings,
-                pasteEntry: { [weak self] id, mode in self?.requestPasteHistoryEntry(id: id, mode: mode) },
-                close: { [weak self] in self?.cancelHistory() },
-                interactionBridge: self.topNotchInteractionBridge
-            )
-        }
     }
 
     private func handleHistoryKeyAction(_ action: HistoryPanelKeyAction) -> Bool {
@@ -658,27 +598,13 @@ final class PanelController {
         return panel
     }
 
-    private func present(
-        _ panel: NSPanel,
-        requestSearchFocus: Bool = false,
-        preserveFrame: Bool = false,
-        afterPresent: @escaping () -> Void = {}
-    ) {
-        if preserveFrame {
-            // The caller has already selected a display-specific frame, such as
-            // the safe-area anchored Top Notch frame.
-        } else {
-            panel.center()
-        }
+    private func present(_ panel: NSPanel) {
         // History is a nonactivating panel: key-window ownership, rather than
         // NSApp.isActive, admits keyboard input even when Chrome retains its
         // active status for a password field. Stack never requests key status.
         panel.orderFrontRegardless()
-        if requestSearchFocus {
-            panel.makeKey()
-            historyViewModel.requestSearchFocus()
-        }
-        afterPresent()
+        panel.makeKey()
+        historyViewModel.requestSearchFocus()
     }
 
     /// A screen object can outlive the display it represents. Resolve the
@@ -695,14 +621,12 @@ final class PanelController {
     }
 
     private func connectedScreen(preferred: NSScreen?) -> NSScreen? {
-        guard let preferred else { return topNotchScreenProvider.currentScreen() }
-        let screens = NSScreen.screens
-        if let preferredID = displayID(for: preferred),
-           let connected = screens.first(where: { displayID(for: $0) == preferredID }) {
-            return connected
-        }
-        if screens.contains(where: { $0 === preferred }) { return preferred }
-        return topNotchScreenProvider.currentScreen()
+        TopNotchDisplaySelection.connectedScreen(
+            preferred: preferred,
+            screens: NSScreen.screens,
+            displayID: displayID(for:),
+            fallback: topNotchScreenProvider.currentScreen
+        )
     }
 
     private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
@@ -714,8 +638,7 @@ final class PanelController {
         for panel: NSPanel,
         target: HistoryPasteTarget?,
         preferredScreen: NSScreen? = nil,
-        panelSize: NSSize = TopNotchHistoryGeometry.defaultPanelSize,
-        includesSafeAreaBand: Bool = true
+        panelSize: NSSize = TopNotchHistoryGeometry.defaultPanelSize
     ) -> NSRect {
         let screen = connectedScreen(preferred: target?.preferredScreen ?? preferredScreen)
         let visibleFrame = screen?.visibleFrame ?? screenProvider.currentVisibleFrame()
@@ -739,22 +662,18 @@ final class PanelController {
             return TopNotchHistoryGeometry.frame(
                 screenFrame: screenProvider.currentVisibleFrame(),
                 visibleFrame: screenProvider.currentVisibleFrame(),
-                safeAreaInsets: NSEdgeInsets(),
                 panelSize: panelSize
             )
         }
         return TopNotchHistoryGeometry.frame(
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame,
-            safeAreaInsets: screen.safeAreaInsets,
             auxiliaryTopLeftArea: screen.auxiliaryTopLeftArea,
             auxiliaryTopRightArea: screen.auxiliaryTopRightArea,
             panelSize: NSSize(
                 width: panelSize.width,
                 height: panelSize.height
-                    + (includesSafeAreaBand
-                        ? topNotchSafeAreaInset(for: target, preferredScreen: preferredScreen)
-                        : 0)
+                    + topNotchSafeAreaInset(for: target, preferredScreen: preferredScreen)
             )
         )
     }
@@ -798,8 +717,7 @@ final class PanelController {
             for: panel,
             target: nil,
             preferredScreen: stackTopNotchScreen,
-            panelSize: TopNotchHistoryGeometry.pasteStackPanelSize,
-            includesSafeAreaBand: true
+            panelSize: TopNotchHistoryGeometry.pasteStackPanelSize
         )
     }
 
@@ -1022,8 +940,7 @@ final class PanelController {
                 for: panel,
                 target: nil,
                 preferredScreen: screen,
-                panelSize: TopNotchHistoryGeometry.pasteStackPanelSize,
-                includesSafeAreaBand: true
+                panelSize: TopNotchHistoryGeometry.pasteStackPanelSize
             )
             panel.setFrame(expandedFrame, display: true)
             panel.contentView?.layoutSubtreeIfNeeded()
@@ -1060,15 +977,11 @@ final class PanelController {
     }
 
     private func dismissPasteStackPanel() {
-        guard stackPresentation.state != .hidden else { return }
         stackPresentation.requestDismissal()
     }
 
 }
 
-/// Shared animation and interruption policy for the two Top Notch panels.
-/// Feature controllers provide geometry; this object owns visual state and
-/// generation guards so History and Paste Stack cannot drift independently.
 @MainActor
 private final class TopNotchPanelLifecycle {
     struct PresentationToken {
@@ -1125,13 +1038,13 @@ private final class TopNotchPanelLifecycle {
         else { return }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = token.reduceMotion ? 0.12 : PanelDesign.revealDuration
-            context.timingFunction = Self.timingFunction
+            context.timingFunction = PanelDesign.timingFunction
             panel.animator().alphaValue = 1
             if !token.reduceMotion {
                 surface?.animateReveal(duration: context.duration)
                 surface?.animateContentAlpha(to: 1)
             }
-        } completionHandler: {
+        } completionHandler: { [weak self, weak panel] in
             Task { @MainActor [weak self, weak panel] in
                 guard let self,
                       self.generation == token.generation,
@@ -1168,13 +1081,13 @@ private final class TopNotchPanelLifecycle {
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
-            context.timingFunction = Self.timingFunction
+            context.timingFunction = PanelDesign.timingFunction
             if reduceMotion {
                 panel.animator().alphaValue = 0
             } else {
                 surface?.animateContentAlpha(to: 0)
             }
-        } completionHandler: {
+        } completionHandler: { [weak self, weak panel] in
             Task { @MainActor [weak self, weak panel] in
                 guard let self,
                       let panel,
@@ -1199,10 +1112,6 @@ private final class TopNotchPanelLifecycle {
         generation &+= 1
         restore(panel: panel)
         state = .hidden
-    }
-
-    private static var timingFunction: CAMediaTimingFunction {
-        PanelDesign.timingFunction
     }
 }
 
@@ -1349,7 +1258,8 @@ private final class HistoryPanelKeyboardMonitor {
         self.selectionAxis = selectionAxis
         self.handle = handle
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.process(event) ?? event
+            guard let self else { return event }
+            return self.process(event)
         }
     }
 
@@ -1517,32 +1427,15 @@ private final class StackPanelDelegate: NSObject, NSWindowDelegate {
 
 @MainActor
 protocol QipliApplicationActivating: AnyObject {
-    var isActive: Bool { get }
-    func requestActivation()
     /// This path is used only for an explicit Qipli command that opens a keyboard-driven panel.
     func requestUserInitiatedActivation()
 }
 
 @MainActor
 final class SystemQipliApplicationActivator: QipliApplicationActivating {
-    var isActive: Bool { NSApp.isActive }
-
-    func requestActivation() {
-        NSApp.activate()
-    }
-
     func requestUserInitiatedActivation() {
-        StrongUserInitiatedActivation.request()
-    }
-
-
-}
-
-/// Settings and onboarding are conventional activating windows. History owns
-/// keyboard focus through its nonactivating panel instead of this adapter.
-@MainActor
-private enum StrongUserInitiatedActivation {
-    static func request() {
+        // Settings and onboarding activate the app. History gets keyboard focus
+        // through its nonactivating panel.
         NSApp.activate(ignoringOtherApps: true)
     }
 }

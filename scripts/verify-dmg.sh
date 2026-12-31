@@ -12,41 +12,9 @@ fail() {
 }
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
-mode=""
-team_id=""
-pre_notarization=false
-dmg_path=""
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --mode)
-            [[ $# -ge 2 ]] || { usage; exit 2; }
-            mode="$2"
-            shift 2
-            ;;
-        --team-id)
-            [[ $# -ge 2 ]] || { usage; exit 2; }
-            team_id="$2"
-            shift 2
-            ;;
-        --pre-notarization)
-            pre_notarization=true
-            shift
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --*)
-            fail "unknown option: $1"
-            ;;
-        *)
-            [[ -z "$dmg_path" ]] || fail "only one DMG path is supported"
-            dmg_path="$1"
-            shift
-            ;;
-    esac
-done
+source "$script_dir/lib/packaging.sh"
+parse_verification_options DMG "$@"
+dmg_path="$artifact_path"
 
 [[ "$mode" == "layout" || "$mode" == "release" ]] || fail "--mode must be layout or release"
 [[ -f "$dmg_path" ]] || fail "DMG not found: $dmg_path"
@@ -111,16 +79,7 @@ mounted_device=$(printf '%s\n' "$attach_output" \
 background="$mount_dir/.background/install-background.png"
 [[ -s "$background" ]] || fail "DMG background is missing"
 
-background_width=$(/usr/bin/sips -g pixelWidth "$background" \
-    | /usr/bin/awk '/pixelWidth:/ { print $2 }')
-background_height=$(/usr/bin/sips -g pixelHeight "$background" \
-    | /usr/bin/awk '/pixelHeight:/ { print $2 }')
-background_dpi=$(/usr/bin/sips -g dpiWidth "$background" \
-    | /usr/bin/awk '/dpiWidth:/ { print $2 }')
-[[ "$background_width" == "1320" && "$background_height" == "840" ]] \
-    || fail "DMG background must be 1320x840 pixels"
-[[ "$background_dpi" == "144.000" ]] \
-    || fail "DMG background must use 144 dpi Retina metadata"
+verify_dmg_background "$background"
 
 while IFS= read -r item; do
     case "$(basename "$item")" in

@@ -64,13 +64,7 @@ final class FinderCutTests: XCTestCase {
     func testCommandXPreparesOnlyAConfirmedFinderSelectionAndSuppressesExactSelfWrite() {
         let source = temporaryFixture()
         defer { try? FileManager.default.removeItem(at: source) }
-        let context = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
+        let context = FakeFinderContextProvider(context: finderContext(selection: [source]))
         let pasteboard = FakeFinderCutPasteboard(changeCount: 10, fileURLs: [source])
         let copy = FakeCopyDispatcher()
         let move = FakeMoveDispatcher()
@@ -115,13 +109,7 @@ final class FinderCutTests: XCTestCase {
         XCTAssertEqual(textCopy.count, 0)
         XCTAssertEqual(textController.state, .idle)
 
-        let sourceContext = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
+        let sourceContext = FakeFinderContextProvider(context: finderContext(selection: [source]))
         let mismatchPasteboard = FakeFinderCutPasteboard(
             changeCount: 20,
             fileURLs: [temporaryURL(name: "different-fixture.txt")]
@@ -142,29 +130,8 @@ final class FinderCutTests: XCTestCase {
     func testMoveIsAdmittedOnlyForFinderDestinationAndRepeatCannotDispatchTwice() async throws {
         let source = temporaryFixture()
         defer { try? FileManager.default.removeItem(at: source) }
-        let context = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
         let move = FakeMoveDispatcher()
-        let controller = makeController(
-            context: context,
-            selection: FinderCutSelection(urls: [source]),
-            move: move
-        )
-        context.context = FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [],
-            isInsertionContext: true
-        )
-        controller.refreshDestinationAdmission()
-        controller.inputGate.update(isReady: true, destinationIsValid: true)
-        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .consumeAndDispatch)
+        let controller = admittedMove(source: source, move: move)
         let hidden = expectation(description: "Handoff acknowledgement closes")
         controller.hidePanel = { hidden.fulfill() }
 
@@ -175,29 +142,29 @@ final class FinderCutTests: XCTestCase {
         XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: true), .consume)
         XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .consume)
         await fulfillment(of: [hidden], timeout: 2)
+        XCTAssertFalse(controller.isActive)
         XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: true), .consume)
+        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .passThrough)
+        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: true), .passThrough)
+    }
+
+    func testExternalCopyImmediatelyReleasesFinderHandoff() {
+        let source = temporaryFixture()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let selection = FinderCutSelection(urls: [source])
+        let controller = admittedMove(source: source)
+        controller.dispatchMove()
+        XCTAssertEqual(controller.state, .handedOff(selection))
+        XCTAssertFalse(controller.handleExternalPasteboardChange(changeCount: 3))
+        XCTAssertFalse(controller.isActive)
+        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .passThrough)
     }
 
     func testHandoffDismissalDoesNotHideNewCutSession() async throws {
         let source = temporaryFixture()
         defer { try? FileManager.default.removeItem(at: source) }
-        let context = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
         let selection = FinderCutSelection(urls: [source])
-        let controller = makeController(context: context, selection: selection)
-        context.context = FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [],
-            isInsertionContext: true
-        )
-        controller.refreshDestinationAdmission()
+        let controller = admittedMove(source: source)
         controller.dispatchMove()
         XCTAssertEqual(controller.state, .handedOff(selection))
         let hidden = expectation(description: "New cut remains visible")
@@ -211,13 +178,7 @@ final class FinderCutTests: XCTestCase {
     }
 
     func testStackConflictBlocksCutAndCancelClearsTheGate() {
-        let context = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [temporaryURL(name: "source-fixture.txt")],
-            isInsertionContext: true
-        ))
+        let context = FakeFinderContextProvider(context: finderContext(selection: [temporaryURL(name: "source-fixture.txt")]))
         let copy = FakeCopyDispatcher()
         let controller = FinderCutSessionController(
             contextProvider: context,
@@ -227,6 +188,12 @@ final class FinderCutTests: XCTestCase {
             stackIsActive: { true }
         )
 
+        let finder = context.context
+        context.context = FinderCutContext(applicationBundleIdentifier: "com.apple.TextEdit",
+            focusedRole: kAXTextFieldRole, isTextField: true, selectedFileURLs: [], isInsertionContext: false)
+        controller.handleCommandX(isRepeat: false)
+        XCTAssertEqual(controller.state, .idle)
+        context.context = finder
         controller.handleCommandX(isRepeat: false)
 
         XCTAssertEqual(copy.count, 0)
@@ -280,20 +247,8 @@ final class FinderCutTests: XCTestCase {
     func testExternalChangeBeforeDispatchInvalidatesCutWithoutMovingFiles() {
         let source = temporaryFixture()
         defer { try? FileManager.default.removeItem(at: source) }
-        let sourceContext = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
-        let destinationContext = FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [],
-            isInsertionContext: true
-        )
+        let sourceContext = FakeFinderContextProvider(context: finderContext(selection: [source]))
+        let destinationContext = finderContext(selection: [])
         let pasteboard = FakeFinderCutPasteboard(changeCount: 1, fileURLs: [source])
         let move = FakeMoveDispatcher()
         let paste = FakePasteDispatcher()
@@ -310,7 +265,7 @@ final class FinderCutTests: XCTestCase {
         sourceContext.context = destinationContext
         controller.refreshDestinationAdmission()
         pasteboard.changeCount = 3
-        _ = controller.inputGate.admitPaste(isRepeat: false)
+        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .consumeAndDispatch)
 
         controller.dispatchMove()
 
@@ -322,13 +277,7 @@ final class FinderCutTests: XCTestCase {
     func testStalePasteDoesNotReplayIntoAChangedFocusTarget() {
         let source = temporaryFixture()
         defer { try? FileManager.default.removeItem(at: source) }
-        let context = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
+        let context = FakeFinderContextProvider(context: finderContext(selection: [source]))
         let pasteboard = FakeFinderCutPasteboard(changeCount: 1, fileURLs: [source])
         let paste = FakePasteDispatcher()
         let controller = FinderCutSessionController(
@@ -341,6 +290,9 @@ final class FinderCutTests: XCTestCase {
         )
         controller.prepare(selection: FinderCutSelection(urls: [source]))
         XCTAssertTrue(controller.handleExternalPasteboardChange(changeCount: 2))
+        context.context = finderContext(selection: [])
+        controller.refreshDestinationAdmission()
+        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .consumeAndDispatch)
         context.context = FinderCutContext(
             applicationBundleIdentifier: "com.apple.TextEdit",
             focusedRole: kAXTextFieldRole,
@@ -349,7 +301,6 @@ final class FinderCutTests: XCTestCase {
             isInsertionContext: false
         )
         pasteboard.changeCount = 3
-        _ = controller.inputGate.admitPaste(isRepeat: false)
 
         controller.dispatchMove()
 
@@ -360,13 +311,7 @@ final class FinderCutTests: XCTestCase {
     func testLateTaggedCopyAfterCancelIsSuppressedOnlyForCurrentFinderSelection() {
         let source = temporaryFixture()
         defer { try? FileManager.default.removeItem(at: source) }
-        let context = FakeFinderContextProvider(context: FinderCutContext(
-            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
-            focusedRole: kAXListRole,
-            isTextField: false,
-            selectedFileURLs: [source],
-            isInsertionContext: true
-        ))
+        let context = FakeFinderContextProvider(context: finderContext(selection: [source]))
         let pasteboard = FakeFinderCutPasteboard(changeCount: 10, fileURLs: [])
         var selfWrites: [Int] = []
         let controller = FinderCutSessionController(
@@ -414,45 +359,44 @@ final class FinderCutTests: XCTestCase {
         XCTAssertEqual(controller.state, .idle)
     }
 
-    private func makeController(
-        context: FakeFinderContextProvider,
-        selection: FinderCutSelection? = nil,
-        copy: FakeCopyDispatcher = FakeCopyDispatcher(),
-        move: FakeMoveDispatcher = FakeMoveDispatcher()
-    ) -> FinderCutSessionController {
-        let selected = selection ?? FinderCutSelection(urls: [temporaryURL(name: "source-fixture.txt")])
+    private func admittedMove(source: URL, move: FakeMoveDispatcher = FakeMoveDispatcher()) -> FinderCutSessionController {
+        let context = FakeFinderContextProvider(context: finderContext(selection: [source]))
+        let selected = FinderCutSelection(urls: [source])
         let pasteboard = FakeFinderCutPasteboard(changeCount: 1, fileURLs: selected.urls)
         let controller = FinderCutSessionController(
             contextProvider: context,
             pasteboard: pasteboard,
-            copyCommandDispatcher: copy,
+            copyCommandDispatcher: FakeCopyDispatcher(),
             moveCommandDispatcher: move,
             stackIsActive: { false }
         )
         controller.prepare(selection: selected)
         pasteboard.changeCount = 2
-        _ = controller.handleExternalPasteboardChange(changeCount: 2)
+        XCTAssertTrue(controller.handleExternalPasteboardChange(changeCount: 2))
+        context.context = finderContext(selection: [])
+        controller.refreshDestinationAdmission()
+        XCTAssertEqual(controller.inputGate.admitPaste(isRepeat: false), .consumeAndDispatch)
         return controller
     }
 
+    private func finderContext(selection: [URL]) -> FinderCutContext {
+        FinderCutContext(
+            applicationBundleIdentifier: SystemFinderContextProvider.finderBundleIdentifier,
+            focusedRole: kAXListRole,
+            isTextField: false,
+            selectedFileURLs: selection,
+            isInsertionContext: true
+        )
+    }
+
     private func temporaryFixture() -> URL {
-        let url = temporaryURL(name: "qipli-s035-fixture.txt")
+        let url = temporaryURL(name: "qipli-s035-\(UUID()).txt")
         try? Data().write(to: url)
         return url
     }
 
     private func temporaryURL(name: String) -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent(name)
-    }
-
-    private func makeKeyEvent(keyCode: CGKeyCode, flags: CGEventFlags) throws -> CGEvent {
-        let event = try XCTUnwrap(CGEvent(
-            keyboardEventSource: CGEventSource(stateID: .combinedSessionState),
-            virtualKey: keyCode,
-            keyDown: true
-        ))
-        event.flags = flags
-        return event
     }
 }
 

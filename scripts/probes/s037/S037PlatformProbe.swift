@@ -230,12 +230,12 @@ enum S037PlatformProbe {
         let rangeSettable = isSettable(element, attribute: kAXSelectedTextRangeAttribute as CFString)
         let setRangeStatus = setSelectedRange(rangeRead, on: element)
         let rangeRoundTrip = selectedRange(of: element).map { rangesEqual($0, rangeRead) } ?? false
-        let boundedValue = boundedSelectedText(of: element, range: rangeRead)
+        let boundedValue = boundedText(of: element, range: rangeRead)
         let boundedTextStatus = boundedValue == "ghbdtn"
         append("selectedRangeSettable=\(rangeSettable); rangeSetStatus=\(setRangeStatus); rangeRoundTrip=\(rangeRoundTrip); boundedSelectedRead=\(boundedTextStatus)")
         guard setRangeStatus == .success, rangeRoundTrip,
               let freshRange = selectedRange(of: element), rangesEqual(freshRange, rangeRead),
-              boundedSelectedText(of: element, range: freshRange) == "ghbdtn" else {
+              boundedText(of: element, range: freshRange) == "ghbdtn" else {
             append("mutation=SKIPPED; reason=range-readiness-failed")
             finishAutomaticRun()
             return
@@ -495,7 +495,7 @@ enum S037PlatformProbe {
         }
 
         guard let beforeRange = selectedRange(of: focused), rangesEqual(beforeRange, expectedSelection),
-              boundedSelectedText(of: focused, range: beforeRange) == selectedFragment,
+              boundedText(of: focused, range: beforeRange) == selectedFragment,
               boundedText(of: focused, range: fixtureRange) == fixture else {
             append("externalProbe=SKIPPED; expectedSelectionOrSyntheticSentinel=false; payloadReads=bounded-only")
             finishAutomaticRun()
@@ -562,7 +562,7 @@ enum S037PlatformProbe {
         editor.setSelectedRange((editor.string as NSString).range(of: "ghbdtn"))
         guard editor.string == "fixture-before ghbdtn fixture-after",
               let focused = ownFocusedElement(), let range = selectedRange(of: focused),
-              boundedSelectedText(of: focused, range: range) == "ghbdtn" else {
+              boundedText(of: focused, range: range) == "ghbdtn" else {
             append("delayedGuard=SKIPPED; snapshotUnavailable")
             return
         }
@@ -570,7 +570,7 @@ enum S037PlatformProbe {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             guard let current = ownFocusedElement(), CFEqual(current, focused),
                   selectedRange(of: current).map({ rangesEqual($0, range) }) == true,
-                  boundedSelectedText(of: current, range: range) == "ghbdtn" else {
+                  boundedText(of: current, range: range) == "ghbdtn" else {
                 append("delayedGuard=CANCELLED; stale focus/range/content")
                 return
             }
@@ -656,7 +656,6 @@ enum S037PlatformProbe {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 let nativeUndoRestored = editor.string == fixture
-                let fixtureRestored = editor.string == fixture
                 let focused = ownFocusedElement().map { CFEqual($0, element) } == true
                 let mayRestoreSeed = nativeUndoRestored && focused &&
                     NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
@@ -665,8 +664,8 @@ enum S037PlatformProbe {
                     editor.undoManager?.removeAllActions()
                 }
                 let qipliFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
-                append("utf16RangeRead=true; taggedReplacement=true; caretPostcondition=true; correctedSelectionPreserved=true; nativeSingleUndoRestored=\(nativeUndoRestored); fixtureRestored=\(fixtureRestored); probeSeedRestored=\(mayRestoreSeed); cleanupSkippedOnUnexpectedState=\(!mayRestoreSeed); qipliFrontmostAtCleanup=\(qipliFrontmost)")
-                guard fixtureRestored, mayRestoreSeed else {
+                append("utf16RangeRead=true; taggedReplacement=true; caretPostcondition=true; correctedSelectionPreserved=true; nativeSingleUndoRestored=\(nativeUndoRestored); fixtureRestored=\(nativeUndoRestored); probeSeedRestored=\(mayRestoreSeed); cleanupSkippedOnUnexpectedState=\(!mayRestoreSeed); qipliFrontmostAtCleanup=\(qipliFrontmost)")
+                guard mayRestoreSeed else {
                     completeProbeStep(completion)
                     return
                 }
@@ -683,11 +682,9 @@ enum S037PlatformProbe {
         let replacement = String(repeating: "я", count: replacementBudgetUTF16)
         let replacementLength = (replacement as NSString).length
         let overBudgetLength = replacementBudgetUTF16 + 1
-        let oversizeLengthIsAbovePolicy = overBudgetLength > replacementBudgetUTF16
         let expected = prefix + replacement
         let expectedCaret = CFRange(location: contextBudgetUTF16 + replacementBudgetUTF16, length: 0)
         guard replacementLength == replacementBudgetUTF16,
-              oversizeLengthIsAbovePolicy,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
               ownFocusedElement().map({ CFEqual($0, focusedElement) }) == true else {
             editor.string = restoreText
@@ -750,7 +747,6 @@ enum S037PlatformProbe {
             let dispatchedUndo = dispatchCommandUndo(to: getpid())
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 let nativeUndoRestored = editor.string == fixture
-                let fixtureRestored = editor.string == fixture
                 let focused = ownFocusedElement().map { CFEqual($0, focusedElement) } == true
                 let mayRestoreSeed = nativeUndoRestored && focused &&
                     NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
@@ -761,7 +757,7 @@ enum S037PlatformProbe {
                 let longProbePassed = replacementAccepted && freshTarget && caretMatches &&
                     boundedReplacementMatches && dispatchedUndo && nativeUndoRestored && mayRestoreSeed
                 let qipliFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
-                append("longUTF16Probe=\(longProbePassed ? "PASS" : "FAIL"); selectedTextLimitUTF16=\(replacementBudgetUTF16); contextLimitUTF16=\(contextBudgetUTF16); contextBoundedRead=true; oversizeRejectedBeforeAXCall=\(overBudgetReadWasRejected); oneEventReplacementAccepted=\(replacementAccepted); caretPostcondition=\(caretMatches); boundedReplacementPostcondition=\(boundedReplacementMatches); commandZDispatched=\(dispatchedUndo); nativeSingleUndoRestored=\(nativeUndoRestored); fixtureRestored=\(fixtureRestored); probeSeedRestored=\(mayRestoreSeed); cleanupSkippedOnUnexpectedState=\(!mayRestoreSeed); qipliFrontmostAtCleanup=\(qipliFrontmost); noChunking=true; undoManagerHadUndo=\(undoAvailable)")
+                append("longUTF16Probe=\(longProbePassed ? "PASS" : "FAIL"); selectedTextLimitUTF16=\(replacementBudgetUTF16); contextLimitUTF16=\(contextBudgetUTF16); contextBoundedRead=true; oversizeRejectedBeforeAXCall=\(overBudgetReadWasRejected); oneEventReplacementAccepted=\(replacementAccepted); caretPostcondition=\(caretMatches); boundedReplacementPostcondition=\(boundedReplacementMatches); commandZDispatched=\(dispatchedUndo); nativeSingleUndoRestored=\(nativeUndoRestored); fixtureRestored=\(nativeUndoRestored); probeSeedRestored=\(mayRestoreSeed); cleanupSkippedOnUnexpectedState=\(!mayRestoreSeed); qipliFrontmostAtCleanup=\(qipliFrontmost); noChunking=true; undoManagerHadUndo=\(undoAvailable)")
                 completeProbeStep(completion)
             }
         }
@@ -1081,10 +1077,6 @@ enum S037PlatformProbe {
         var mutableRange = range
         guard let value = AXValueCreate(.cfRange, &mutableRange) else { return .cannotComplete }
         return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value)
-    }
-
-    private static func boundedSelectedText(of element: AXUIElement, range: CFRange) -> String? {
-        boundedText(of: element, range: range)
     }
 
     private static func boundedText(of element: AXUIElement, range: CFRange) -> String? {

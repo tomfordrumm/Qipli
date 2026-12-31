@@ -196,9 +196,7 @@ struct PasteStackCompactGeometry: Equatable {
 
 enum TopNotchHistoryGeometry {
     static let defaultPanelSize = NSSize(width: 1_080, height: 296)
-    static let minimumPanelSize = NSSize(width: 560, height: 220)
     static let pasteStackPanelSize = NSSize(width: 1_080, height: 264)
-    static let pasteStackMinimumPanelSize = NSSize(width: 560, height: 190)
     static let topCornerRadius: CGFloat = 24
     static let bottomCornerRadius: CGFloat = 32
     static let contentHorizontalInset = topCornerRadius + 14
@@ -211,7 +209,6 @@ enum TopNotchHistoryGeometry {
     static func frame(
         screenFrame: NSRect,
         visibleFrame: NSRect,
-        safeAreaInsets: NSEdgeInsets,
         auxiliaryTopLeftArea: NSRect? = nil,
         auxiliaryTopRightArea: NSRect? = nil,
         panelSize: NSSize = defaultPanelSize
@@ -277,14 +274,17 @@ enum TopNotchHistoryGeometry {
 }
 
 enum TopNotchDisplaySelection {
-    static func resolvedPreferredDisplayID(
-        preferredDisplayID: CGDirectDisplayID?,
-        availableDisplayIDs: [CGDirectDisplayID]
-    ) -> CGDirectDisplayID? {
-        guard let preferredDisplayID,
-              availableDisplayIDs.contains(preferredDisplayID)
-        else { return nil }
-        return preferredDisplayID
+    static func connectedScreen<Screen: AnyObject>(
+        preferred: Screen?,
+        screens: [Screen],
+        displayID: (Screen) -> CGDirectDisplayID?,
+        fallback: () -> Screen?
+    ) -> Screen? {
+        guard let preferred else { return fallback() }
+        if let id = displayID(preferred), let match = screens.first(where: { displayID($0) == id }) {
+            return match
+        }
+        return screens.contains(where: { $0 === preferred }) ? preferred : fallback()
     }
 }
 
@@ -404,14 +404,6 @@ final class TopNotchHistorySurfaceView: NSView {
         animateMask(to: .compact(compactRect), duration: duration, startsFromPresentation: true)
     }
 
-    func animateDismiss(toCompactRegions regions: [CGRect], duration: TimeInterval) {
-        // Fade content while the window changes to its compact frame, then
-        // install the compact mask at the endpoint.
-        maskTarget = .compactRegions(regions)
-        updateMaskForCurrentLayout()
-        animateContentAlpha(to: 0, duration: duration)
-    }
-
     func restoreExpandedPresentation() {
         shapeMask.removeAllAnimations()
         maskTarget = .expanded
@@ -421,13 +413,6 @@ final class TopNotchHistorySurfaceView: NSView {
 
     func animateContentAlpha(to alpha: CGFloat) {
         presentationContentView?.animator().alphaValue = alpha
-    }
-
-    func animateContentAlpha(to alpha: CGFloat, duration: TimeInterval) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
-            presentationContentView?.animator().alphaValue = alpha
-        }
     }
 
     func setInteractiveRegions(_ regions: [CGRect]?) {
@@ -581,14 +566,6 @@ final class TopNotchHistorySurfaceView: NSView {
         path.closeSubpath()
         return path
     }
-
-    static func compactSurfacePath(for regions: [CGRect]) -> CGPath {
-        let path = CGMutablePath()
-        for region in regions where !region.isEmpty {
-            path.addPath(surfacePath(in: region, topCornerRadius: 8, bottomCornerRadius: 10))
-        }
-        return path
-    }
 }
 
 protocol TopNotchScreenProviding: AnyObject {
@@ -621,20 +598,15 @@ enum TopNotchHistoryCollectionReconciler {
     /// refreshed only when its own thumbnail revision advanced.
     static func plan(
         force: Bool,
-        lastRevision: Int,
         lastIDs: [UUID],
-        snapshotRevision: Int,
         ids: [UUID],
         thumbnailUpdateRevisionsByEntryID: [UUID: Int],
         lastThumbnailUpdateRevisionsByEntryID: [UUID: Int],
         visibleEntryIDs: Set<UUID>,
-        lastCards: [TopNotchHistoryCardDescriptor]? = nil,
-        cards: [TopNotchHistoryCardDescriptor]? = nil
+        lastCards: [TopNotchHistoryCardDescriptor] = [],
+        cards: [TopNotchHistoryCardDescriptor] = []
     ) -> TopNotchHistoryCollectionApplyPlan {
         guard !force, lastIDs == ids else {
-            return TopNotchHistoryCollectionApplyPlan(reloadData: true, thumbnailEntryIDs: [])
-        }
-        if lastRevision != snapshotRevision, (lastCards == nil || cards == nil) {
             return TopNotchHistoryCollectionApplyPlan(reloadData: true, thumbnailEntryIDs: [])
         }
         return TopNotchHistoryCollectionApplyPlan(
@@ -644,7 +616,7 @@ enum TopNotchHistoryCollectionReconciler {
                     && (thumbnailUpdateRevisionsByEntryID[$0] ?? -1)
                         > (lastThumbnailUpdateRevisionsByEntryID[$0] ?? -1)
             },
-            cardEntryIDs: zip(lastCards ?? [], cards ?? []).compactMap { previous, current in
+            cardEntryIDs: zip(lastCards, cards).compactMap { previous, current in
                 previous != current ? current.id : nil
             }
         )
@@ -738,18 +710,6 @@ struct TopNotchHistoryCardDescriptor: Equatable {
     let title: String
     let detail: String
     let accessibilityLabel: String
-
-    static func make(entry: HistoryEntry) -> Self {
-        make(descriptor: HistoryOccurrenceDescriptor(
-            id: entry.id,
-            activityAt: entry.activityAt,
-            isFavorite: entry.isFavorite,
-            textPreview: entry.isTextOnly ? HistoryPreview.text(for: entry.text) : nil,
-            representations: entry.representations,
-            imageMetadata: entry.imageMetadata,
-            referenceMetadata: entry.referenceMetadata
-        ))
-    }
 
     static func make(descriptor: HistoryOccurrenceDescriptor) -> Self {
         let kind: TopNotchHistoryCardKind
@@ -913,7 +873,6 @@ struct TopNotchHistoryShelfView: View {
             .background {
                 TopNotchHistoryDeleteKeyMonitor(
                     isSearchFocused: { searchIsFocused },
-                    query: { viewModel.query },
                     selectedEntryID: { viewModel.selectedEntryID },
                     onDelete: { id in
                         HistoryKeyboardActionScheduler.deferToNextMainRunLoop {
@@ -971,7 +930,6 @@ struct TopNotchHistoryShelfView: View {
                 let cards = descriptors.map(TopNotchHistoryCardDescriptor.make(descriptor:))
                 TopNotchHistoryCollectionView(
                     cards: cards,
-                    snapshotRevision: viewModel.visibleSnapshotRevision,
                     thumbnailUpdateRevisionsByEntryID: viewModel.thumbnailUpdateRevisionsByEntryID,
                     selectedEntryID: viewModel.selectedEntryID,
                     interactionBridge: interactionBridge,
@@ -1126,7 +1084,6 @@ final class HistoryCardsScrollView: NSScrollView {
 
 struct TopNotchHistoryCollectionView: NSViewRepresentable {
     let cards: [TopNotchHistoryCardDescriptor]
-    let snapshotRevision: Int
     let thumbnailUpdateRevisionsByEntryID: [UUID: Int]
     let selectedEntryID: UUID?
     let interactionBridge: TopNotchHistoryInteractionBridge
@@ -1197,7 +1154,6 @@ struct TopNotchHistoryCollectionView: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
         private var parent: TopNotchHistoryCollectionView
-        private var lastRevision = -1
         private var lastIDs: [UUID] = []
         private var lastCards: [TopNotchHistoryCardDescriptor] = []
         private var lastThumbnailUpdateRevisionsByEntryID: [UUID: Int] = [:]
@@ -1215,9 +1171,7 @@ struct TopNotchHistoryCollectionView: NSViewRepresentable {
             })
             let plan = TopNotchHistoryCollectionReconciler.plan(
                 force: force,
-                lastRevision: lastRevision,
                 lastIDs: lastIDs,
-                snapshotRevision: parent.snapshotRevision,
                 ids: ids,
                 thumbnailUpdateRevisionsByEntryID: parent.thumbnailUpdateRevisionsByEntryID,
                 lastThumbnailUpdateRevisionsByEntryID: lastThumbnailUpdateRevisionsByEntryID,
@@ -1226,13 +1180,11 @@ struct TopNotchHistoryCollectionView: NSViewRepresentable {
                 cards: parent.cards
             )
             if plan.reloadData {
-                lastRevision = parent.snapshotRevision
                 lastIDs = ids
                 lastCards = parent.cards
                 collectionView.reloadData()
                 lastThumbnailUpdateRevisionsByEntryID = parent.thumbnailUpdateRevisionsByEntryID
             } else {
-                lastRevision = parent.snapshotRevision
                 lastCards = parent.cards
                 if plan.thumbnailEntryIDs.isEmpty == false {
                     for thumbnailEntryID in plan.thumbnailEntryIDs {
@@ -1247,17 +1199,18 @@ struct TopNotchHistoryCollectionView: NSViewRepresentable {
                             parent.thumbnailUpdateRevisionsByEntryID[thumbnailEntryID]
                     }
                 }
-                for entryID in plan.cardEntryIDs {
-                    let indexPath = IndexPath(item: ids.firstIndex(of: entryID) ?? NSNotFound, section: 0)
-                    if let item = collectionView.item(at: indexPath) as? TopNotchHistoryCollectionItem,
-                       let card = parent.cards.first(where: { $0.id == entryID }) {
-                        item.updateFavorite(card.isFavorite)
+                let changedCards = Set(plan.cardEntryIDs)
+                for indexPath in visibleIndexPaths where parent.cards.indices.contains(indexPath.item) {
+                    let card = parent.cards[indexPath.item]
+                    if changedCards.contains(card.id),
+                       let item = collectionView.item(at: indexPath) as? TopNotchHistoryCollectionItem {
+                        item.updateMetadata(card)
                     }
                 }
             }
             isApplyingSelection = true
             parent.interactionBridge.applySnapshot(
-                entryIDs: parent.cards.map(\.id),
+                entryIDs: ids,
                 selectedEntryID: parent.selectedEntryID
             )
             isApplyingSelection = false
@@ -1341,8 +1294,8 @@ final class TopNotchHistoryCollectionItem: NSCollectionViewItem {
         cardView.updateThumbnail(data: data)
     }
 
-    func updateFavorite(_ isFavorite: Bool) {
-        cardView.updateFavorite(isFavorite)
+    func updateMetadata(_ card: TopNotchHistoryCardDescriptor) {
+        cardView.updateMetadata(card)
     }
 }
 
@@ -1382,10 +1335,8 @@ enum HistoryDeleteKeyAdmission {
         for event: HistoryDeleteKeyEvent,
         isEventInHistoryWindow: Bool,
         isSearchFocused: Bool,
-        query: String,
         selectedEntryID: UUID?
     ) -> UUID? {
-        _ = query
         guard isEventInHistoryWindow,
               isSearchFocused,
               event.key == .backspace,
@@ -1398,7 +1349,6 @@ enum HistoryDeleteKeyAdmission {
 
 private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
     let isSearchFocused: () -> Bool
-    let query: () -> String
     let selectedEntryID: () -> UUID?
     let onDelete: (UUID) -> Void
 
@@ -1411,7 +1361,6 @@ private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.configure(
             isSearchFocused: isSearchFocused,
-            query: query,
             selectedEntryID: selectedEntryID,
             onDelete: onDelete
         )
@@ -1420,7 +1369,6 @@ private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(
             isSearchFocused: isSearchFocused,
-            query: query,
             selectedEntryID: selectedEntryID,
             onDelete: onDelete
         )
@@ -1428,7 +1376,6 @@ private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
 
     final class Coordinator {
         private var isSearchFocused: () -> Bool
-        private var query: () -> String
         private var selectedEntryID: () -> UUID?
         private var onDelete: (UUID) -> Void
         private weak var hostView: NSView?
@@ -1436,12 +1383,10 @@ private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
 
         init(
             isSearchFocused: @escaping () -> Bool,
-            query: @escaping () -> String,
             selectedEntryID: @escaping () -> UUID?,
             onDelete: @escaping (UUID) -> Void
         ) {
             self.isSearchFocused = isSearchFocused
-            self.query = query
             self.selectedEntryID = selectedEntryID
             self.onDelete = onDelete
         }
@@ -1449,18 +1394,17 @@ private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
         func attach(to view: NSView) {
             hostView = view
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                self?.process(event) ?? event
+                guard let self else { return event }
+                return self.process(event)
             }
         }
 
         func configure(
             isSearchFocused: @escaping () -> Bool,
-            query: @escaping () -> String,
             selectedEntryID: @escaping () -> UUID?,
             onDelete: @escaping (UUID) -> Void
         ) {
             self.isSearchFocused = isSearchFocused
-            self.query = query
             self.selectedEntryID = selectedEntryID
             self.onDelete = onDelete
         }
@@ -1476,7 +1420,6 @@ private struct TopNotchHistoryDeleteKeyMonitor: NSViewRepresentable {
                       for: HistoryDeleteKeyEvent(event: event),
                       isEventInHistoryWindow: hostView.window?.isKeyWindow == true,
                       isSearchFocused: isSearchFocused(),
-                      query: query(),
                       selectedEntryID: selectedEntryID()
                   )
             else { return event }
@@ -1567,7 +1510,6 @@ private final class TopNotchHistoryCardView: NSView {
     private var imageDetailTopConstraint: NSLayoutConstraint!
     private var imageDetailBottomConstraint: NSLayoutConstraint!
     private var isImageCard = false
-    private var requestThumbnail: (() -> Void)?
     private var doubleClick: ((HistoryPasteMode) -> Void)?
     private var toggleFavorite: ((Bool) -> Void)?
     private var isFavorite = false
@@ -1592,8 +1534,6 @@ private final class TopNotchHistoryCardView: NSView {
         doubleClick: @escaping (HistoryPasteMode) -> Void,
         toggleFavorite: @escaping (Bool) -> Void
     ) {
-        detailLabel.stringValue = card.detail
-        iconView.image = NSImage(systemSymbolName: card.kind.symbolName, accessibilityDescription: card.title)
         isImageCard = card.kind == .image
         if isImageCard {
             updateThumbnail(data: thumbnailData)
@@ -1609,12 +1549,10 @@ private final class TopNotchHistoryCardView: NSView {
         regularDetailBottomConstraint.isActive = card.kind != .image
         imageDetailTopConstraint.isActive = card.kind == .image
         imageDetailBottomConstraint.isActive = card.kind == .image
-        self.requestThumbnail = requestThumbnail
         self.doubleClick = doubleClick
         self.toggleFavorite = toggleFavorite
-        updateFavorite(card.isFavorite)
+        updateMetadata(card)
         if card.kind == .image, thumbnailData == nil { requestThumbnail() }
-        setAccessibilityLabel(card.accessibilityLabel)
         updateSelection(isSelected)
     }
 
@@ -1627,7 +1565,11 @@ private final class TopNotchHistoryCardView: NSView {
         imageScrim.isHidden = false
     }
 
-    func updateFavorite(_ isFavorite: Bool) {
+    func updateMetadata(_ card: TopNotchHistoryCardDescriptor) {
+        detailLabel.stringValue = card.detail
+        iconView.image = NSImage(systemSymbolName: card.kind.symbolName, accessibilityDescription: card.title)
+        setAccessibilityLabel(card.accessibilityLabel)
+        let isFavorite = card.isFavorite
         self.isFavorite = isFavorite
         favoriteButton.state = isFavorite ? .on : .off
         favoriteButton.image = NSImage(
@@ -1657,14 +1599,12 @@ private final class TopNotchHistoryCardView: NSView {
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         isHovered = true
-        favoriteButton.isHidden = false
         updateSelection(isSelected)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         isHovered = false
-        favoriteButton.isHidden = !(isFavorite || isSelected)
         updateSelection(isSelected)
     }
 

@@ -84,6 +84,18 @@ final class StackCollectionCaptureCoordinator {
         enqueue(.text(text), observedChangeCount: observedChangeCount, stackCaptureContext: stackCaptureContext)
     }
 
+    func clearHistory(monitor: PasteboardMonitor) async -> Bool {
+        monitor.discardPendingReads()
+        latestRejection = nil
+        // Order Clear All between copies already queued and any new observations.
+        let previous = pendingCapture
+        let clear = Task { @MainActor [historyViewModel] in
+            await historyViewModel.clearAll(after: previous)
+        }
+        pendingCapture = Task { _ = await clear.value }
+        return await clear.value
+    }
+
     func drainPendingCaptures() async {
         await pendingCapture?.value
     }

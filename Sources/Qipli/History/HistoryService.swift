@@ -207,10 +207,6 @@ actor SerializedHistoryService {
         service.isStackPayloadLeaseValid(lease)
     }
 
-    func revokeStackPayloadLeases(for occurrenceID: UUID) {
-        service.revokeStackPayloadLeases(for: occurrenceID)
-    }
-
     func markUsed(id: UUID) throws -> Date {
         try service.markUsed(id: id)
     }

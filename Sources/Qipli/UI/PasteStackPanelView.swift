@@ -236,25 +236,28 @@ struct PasteStackPanelView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView(isVertical ? .vertical : .horizontal) {
-                if isVertical {
-                    LazyVStack(spacing: PanelDesign.cardGap) {
-                        ForEach(sessionController.occurrences) { occurrence in
-                            occurrenceCard(occurrence)
+            GeometryReader { viewport in
+                ScrollView(isVertical ? .vertical : .horizontal) {
+                    if isVertical {
+                        LazyVStack(spacing: PanelDesign.cardGap) {
+                            ForEach(sessionController.occurrences) { occurrence in
+                                occurrenceCard(occurrence, viewport: viewport.size)
+                            }
                         }
-                    }
-                    .padding(2)
-                } else {
-                    LazyHStack(spacing: PanelDesign.cardGap) {
-                        ForEach(sessionController.occurrences) { occurrence in
-                            occurrenceCard(occurrence)
+                        .padding(2)
+                    } else {
+                        LazyHStack(spacing: PanelDesign.cardGap) {
+                            ForEach(sessionController.occurrences) { occurrence in
+                                occurrenceCard(occurrence, viewport: viewport.size)
+                            }
                         }
+                        .padding(2)
                     }
-                    .padding(2)
                 }
+                .scrollIndicators(.hidden)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .coordinateSpace(name: "stackViewport")
             }
-            .scrollIndicators(.hidden)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -278,23 +281,23 @@ struct PasteStackPanelView: View {
 
     private var directionToggle: some View {
         let configuration = PasteStackDirectionToggleConfiguration.resolve(
-            direction: sessionController.traversalDirection
+            direction: sessionController.traversalDirection, isVertical: isVertical
         )
         return Button {
             execute(.setTraversalDirection(configuration.nextDirection))
         } label: {
-            Image(systemName: isVertical ? configuration.iconSystemName : (sessionController.traversalDirection == .direct ? "arrow.right" : "arrow.left"))
+            Image(systemName: configuration.iconSystemName)
                 .font(.system(size: 13, weight: .semibold))
         }
         .buttonStyle(PanelControlStyle())
-        .disabled(!canChooseDirection)
+        .disabled(!controlState.canChooseDirection)
         .accessibilityLabel(PasteStackPanelAccessibility.directionLabel)
         .accessibilityValue(configuration.accessibilityValue)
         .accessibilityHint(configuration.accessibilityHint)
         .help(configuration.accessibilityHint)
     }
 
-    private func occurrenceCard(_ occurrence: StackOccurrence) -> some View {
+    private func occurrenceCard(_ occurrence: StackOccurrence, viewport: CGSize) -> some View {
         let index = occurrence.position
         let isReactivationPriority = sessionController.reactivationPriorityID == occurrence.id
         let isNext = !sessionController.hasReactivationPriority
@@ -303,6 +306,9 @@ struct PasteStackPanelView: View {
         let isUnavailable = occurrence.state == .unavailable
         let isPriorityNext = isNext || isReactivationPriority
         let accessibleMoves = controlState.accessibilityMoveDirections(position: index)
+        let previousLabel = PasteStackPanelAccessibility.moveActionLabel(direction: .up, isVertical: isVertical)
+        let nextLabel = PasteStackPanelAccessibility.moveActionLabel(direction: .down, isVertical: isVertical)
+        let canDrag = occurrence.state == .pending && controlState.canReorder
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -330,6 +336,10 @@ struct PasteStackPanelView: View {
                     Label("Used", systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if canDrag {
+                    Image(systemName: "line.3.horizontal")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
             }
 
@@ -337,24 +347,26 @@ struct PasteStackPanelView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             HStack(spacing: 4) {
-                if canReorder {
+                if controlState.canReorder {
                     Button {
                         execute(.moveOccurrence(occurrence.id, by: -1))
                     } label: {
                         Image(systemName: isVertical ? "chevron.up" : "chevron.left")
                     }
-                    .modifier(PasteStackCardButtonChrome())
+                    .buttonStyle(PanelControlStyle())
                     .disabled(!accessibleMoves.contains(.up))
-                    .accessibilityLabel(PasteStackPanelAccessibility.moveActionLabel(direction: .up))
+                    .accessibilityLabel(previousLabel)
+                    .help(previousLabel)
 
                     Button {
                         execute(.moveOccurrence(occurrence.id, by: 1))
                     } label: {
                         Image(systemName: isVertical ? "chevron.down" : "chevron.right")
                     }
-                    .modifier(PasteStackCardButtonChrome())
+                    .buttonStyle(PanelControlStyle())
                     .disabled(!accessibleMoves.contains(.down))
-                    .accessibilityLabel(PasteStackPanelAccessibility.moveActionLabel(direction: .down))
+                    .accessibilityLabel(nextLabel)
+                    .help(nextLabel)
                 }
                 Spacer(minLength: 0)
                 if isUsed {
@@ -363,7 +375,7 @@ struct PasteStackPanelView: View {
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
                     }
-                    .modifier(PasteStackCardButtonChrome())
+                    .buttonStyle(PanelControlStyle())
                     .accessibilityLabel(PasteStackPanelAccessibility.reactivateLabel(position: index))
                     .accessibilityHint("Makes this used item the next stack paste.")
                     .help("Reactivate")
@@ -371,7 +383,7 @@ struct PasteStackPanelView: View {
             }
         }
         .padding(14)
-        .frame(width: isVertical ? nil : 220, height: 156, alignment: .topLeading)
+        .frame(width: isVertical ? nil : PasteStackCardDrag.width, height: PasteStackCardDrag.height, alignment: .topLeading)
         .frame(maxWidth: isVertical ? .infinity : nil, alignment: .topLeading)
         .textSelection(.disabled)
         .opacity(isUsed && !isReactivationPriority ? 0.55 : 1)
@@ -392,15 +404,21 @@ struct PasteStackPanelView: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isPriorityNext)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isUsed)
+        .modifier(PasteStackCardDrag(position: index, isVertical: isVertical, enabled: canDrag, viewport: viewport) { intent in
+            let current = sessionController.occurrences
+            guard current.indices.contains(index), current[index].id == occurrence.id,
+                  current[index].state == .pending else { return }
+            execute(intent)
+        })
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             if accessibleMoves.contains(.up) {
-                Button(PasteStackPanelAccessibility.moveActionLabel(direction: .up)) {
+                Button(previousLabel) {
                     execute(.moveOccurrence(occurrence.id, by: -1))
                 }
             }
             if accessibleMoves.contains(.down) {
-                Button(PasteStackPanelAccessibility.moveActionLabel(direction: .down)) {
+                Button(nextLabel) {
                     execute(.moveOccurrence(occurrence.id, by: 1))
                 }
             }
@@ -455,14 +473,6 @@ struct PasteStackPanelView: View {
         }
     }
 
-    private var canChooseDirection: Bool {
-        controlState.canChooseDirection
-    }
-
-    private var canReorder: Bool {
-        controlState.canReorder
-    }
-
     private var controlState: PasteStackPanelControlState {
         PasteStackPanelControlState(
             occurrenceCount: sessionController.occurrences.count,
@@ -483,14 +493,37 @@ struct PasteStackPanelView: View {
     }
 }
 
-private struct PasteStackCardButtonChrome: ViewModifier {
+// Keep drag data local. The system pasteboard never receives a Stack payload.
+private struct PasteStackCardDrag: ViewModifier {
+    static let width: CGFloat = 220
+    static let height: CGFloat = 156
+
+    let position: Int
+    let isVertical: Bool
+    let enabled: Bool
+    let viewport: CGSize
+    let move: (PasteStackPanelIntent) -> Void
+    @GestureState private var offset: CGSize = .zero
+
     func body(content: Content) -> some View {
-        content.buttonStyle(PanelControlStyle())
+        let drag = DragGesture(minimumDistance: 5, coordinateSpace: .named("stackViewport"))
+            .updating($offset) { gesture, offset, _ in offset = gesture.translation }
+            .onEnded { gesture in
+                guard enabled, CGRect(origin: .zero, size: viewport).contains(gesture.location),
+                      let intent = PasteStackOrdering.drag(
+                          from: position, translation: gesture.translation, isVertical: isVertical
+                      ) else { return }
+                move(intent)
+            }
+        content
+            .contentShape(Rectangle())
+            .offset(x: isVertical ? 0 : offset.width, y: isVertical ? offset.height : 0)
+            .zIndex(offset == .zero ? 0 : 1)
+            .gesture(drag, including: enabled ? .all : .subviews)
     }
 }
 
-/// UI requests are deliberately occurrence-ID based. This lets native drag
-/// reordering and VoiceOver move actions share the same model boundary.
+/// Drag and VoiceOver actions share the same deferred, occurrence-ID based reorder.
 enum PasteStackPanelIntent: Equatable {
     case setTraversalDirection(StackTraversalDirection)
     case moveOccurrence(UUID, by: Int)
@@ -542,7 +575,7 @@ struct PasteStackPanelIntentExecutor {
     }
 }
 
-/// Defers SwiftUI callbacks until the surrounding List update has finished.
+/// Defer SwiftUI callbacks until the surrounding view update has finished.
 /// Reorder IDs are captured before this boundary, then validated by
 /// the state machine at execution time against its current session snapshot.
 enum PasteStackPanelIntentScheduler {
@@ -554,6 +587,15 @@ enum PasteStackPanelIntentScheduler {
 }
 
 enum PasteStackOrdering {
+    static func drag(from position: Int, translation: CGSize, isVertical: Bool) -> PasteStackPanelIntent? {
+        let distance = isVertical ? translation.height : translation.width
+        let stride = (isVertical ? PasteStackCardDrag.height : PasteStackCardDrag.width) + PanelDesign.cardGap
+        let target = position + Int((distance / stride).rounded())
+        guard target >= 0, target != position else { return nil }
+        // Move destinations address insertion points before the source is removed.
+        return .moveOccurrences(IndexSet(integer: position), to: target > position ? target + 1 : target)
+    }
+
     static func moving(id: UUID, by offset: Int, in occurrences: [StackOccurrence]) -> [UUID]? {
         let ids = occurrences.map(\.id)
         guard let source = ids.firstIndex(of: id), offset != 0 else { return nil }
@@ -611,21 +653,21 @@ struct PasteStackDirectionToggleConfiguration: Equatable {
     let accessibilityValue: String
     let accessibilityHint: String
 
-    static func resolve(direction: StackTraversalDirection) -> Self {
+    static func resolve(direction: StackTraversalDirection, isVertical: Bool) -> Self {
         switch direction {
         case .direct:
             Self(
-                iconSystemName: "arrow.down",
+                iconSystemName: isVertical ? "arrow.down" : "arrow.right",
                 nextDirection: .reverse,
-                accessibilityValue: "Top to bottom",
-                accessibilityHint: "Switches to bottom to top"
+                accessibilityValue: isVertical ? "Top to bottom" : "Left to right",
+                accessibilityHint: isVertical ? "Switches to bottom to top" : "Switches to right to left"
             )
         case .reverse:
             Self(
-                iconSystemName: "arrow.up",
+                iconSystemName: isVertical ? "arrow.up" : "arrow.left",
                 nextDirection: .direct,
-                accessibilityValue: "Bottom to top",
-                accessibilityHint: "Switches to top to bottom"
+                accessibilityValue: isVertical ? "Bottom to top" : "Right to left",
+                accessibilityHint: isVertical ? "Switches to top to bottom" : "Switches to left to right"
             )
         }
     }
@@ -638,14 +680,11 @@ enum PasteStackPanelAccessibility {
     }
 
     static let directionLabel = "Traversal direction"
-    static let nextItemLabel = "Next item"
-    static let reactivatedNextItemLabel = "Reactivated item is next"
-    static let reactivatingItemLabel = "Preparing reactivated item"
 
-    static func moveActionLabel(direction: MoveDirection) -> String {
+    static func moveActionLabel(direction: MoveDirection, isVertical: Bool) -> String {
         switch direction {
-        case .up: "Move Up"
-        case .down: "Move Down"
+        case .up: isVertical ? "Move Up" : "Move Left"
+        case .down: isVertical ? "Move Down" : "Move Right"
         }
     }
 

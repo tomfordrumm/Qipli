@@ -109,7 +109,7 @@ final class HistoryViewModelSearchTests: XCTestCase {
         viewModel.updateQuery("needle")
         await viewModel.waitForPendingSearch()
         viewModel.select(id: second.id)
-        await viewModel.delete(second)
+        await viewModel.delete(id: second.id)
 
         XCTAssertEqual(viewModel.visibleEntries.map(\.id), [first.id, third.id])
         XCTAssertEqual(viewModel.selectedEntryID, third.id)
@@ -267,7 +267,7 @@ final class HistoryViewModelSearchTests: XCTestCase {
         let captured = await viewModel.recordExternalText("captured")
         await viewModel.markUsedAfterSuccessfulPaste(id: existing.id)
         if let captured {
-            await viewModel.delete(captured)
+            await viewModel.delete(id: captured.id)
         }
         _ = await viewModel.clearAll()
 
@@ -388,7 +388,30 @@ final class HistoryViewModelSearchTests: XCTestCase {
         XCTAssertEqual(HistoryPreview.text(for: "short\n🦊"), "short\n🦊")
     }
 
-    func testSearchBeyondPreviewBoundaryStillPastesExactLongText() async {
+    func testExpiredFirstPageRevealsOldFavoriteAndUnstarringRemovesItImmediately() async {
+        let clock = TestHistoryClock(now: Date())
+        let expiring = (0..<HistoryService.pageSize).map { index in
+            HistoryEntry(id: UUID(), text: "row \(index)", activityAt: clock.now.addingTimeInterval(1 - HistoryService.retention))
+        }
+        let favorite = HistoryEntry(id: UUID(), text: "old favorite", activityAt: .distantPast, isFavorite: true)
+        let store = InMemoryHistoryStore(entries: expiring + [favorite])
+        let viewModel = HistoryViewModel(service: HistoryService(store: store, clock: clock), now: { clock.now })
+        await viewModel.reload()
+        XCTAssertEqual(viewModel.visibleDescriptors.count, HistoryService.pageSize)
+
+        clock.now.addTimeInterval(2)
+        viewModel.prepareForPresentation()
+        await viewModel.waitForPendingSearch()
+        XCTAssertEqual(viewModel.visibleDescriptors.map(\.id), [favorite.id])
+        XCTAssertEqual(viewModel.selectedEntryID, favorite.id)
+
+        await viewModel.setFavorite(id: favorite.id, isFavorite: false)
+        XCTAssertTrue(viewModel.visibleDescriptors.isEmpty)
+        let result = await viewModel.entryForPaste(id: favorite.id)
+        XCTAssertEqual(result, .failure(.entryUnavailable))
+    }
+
+    func testSearchBeyondPreviewBoundaryStillPastesExactLongText() async throws {
         let marker = "needle-beyond-preview"
         let fullText = String(repeating: "🦊", count: HistoryPreview.maximumCharacters + 500) + "\n" + marker
         let entry = makeEntry(fullText, offset: 1)
@@ -401,9 +424,11 @@ final class HistoryViewModelSearchTests: XCTestCase {
         XCTAssertFalse(HistoryPreview.text(for: fullText).contains(marker))
         viewModel.updateQuery(marker)
         await viewModel.waitForPendingSearch()
-        let selected = await viewModel.entryForPaste(id: entry.id)
-        let selectedEntry = try? selected.get()
-        XCTAssertEqual(selectedEntry?.text, fullText)
+        XCTAssertEqual(viewModel.visibleDescriptors.map(\.id), [entry.id])
+        let selectedID = try XCTUnwrap(viewModel.selectedEntryID)
+        XCTAssertEqual(selectedID, entry.id)
+        let selectedEntry = try await viewModel.entryForPaste(id: selectedID).get()
+        XCTAssertEqual(selectedEntry.text, fullText)
 
         let trace = Trace()
         let writer = FakeHistoryPasteboardWriter(changeCount: 42, trace: trace)
@@ -415,14 +440,14 @@ final class HistoryViewModelSearchTests: XCTestCase {
         )
         var result: Result<Void, HistoryPasteFailure>?
         executor.paste(
-            entry: selectedEntry!,
+            entry: selectedEntry,
             target: FakeHistoryPasteTarget(trace: trace),
             concealPanel: {},
             closePanel: {},
             completion: { result = $0 }
         )
 
-        XCTAssertNoThrow(try result?.get())
+        XCTAssertNoThrow(try XCTUnwrap(result).get())
         XCTAssertEqual(writer.writtenTexts, [fullText])
     }
 
@@ -482,7 +507,7 @@ final class HistoryPasteExecutorTests: XCTestCase {
         XCTAssertEqual(writer.writtenTexts, [entry.text])
         XCTAssertEqual(registeredChanges, [41])
         XCTAssertEqual(trace.events, ["write", "conceal", "activate", "close", "dispatch"])
-        XCTAssertNoThrow(try result?.get())
+        XCTAssertNoThrow(try XCTUnwrap(result).get())
     }
 
     func testPlainTextModeSkipsTypedPayloadAndWritesOnlyCanonicalText() {
@@ -565,7 +590,7 @@ final class HistoryPasteExecutorTests: XCTestCase {
         XCTAssertEqual(writer.writtenPayloads, [payload])
         XCTAssertTrue(writer.writtenTexts.isEmpty)
         XCTAssertEqual(trace.events, ["write", "conceal", "activate", "close", "dispatch"])
-        XCTAssertNoThrow(try result?.get())
+        XCTAssertNoThrow(try XCTUnwrap(result).get())
     }
 
     func testMissingPermissionDoesNotWriteClipboardOrClaimSuccess() {
@@ -689,7 +714,7 @@ final class HistoryPasteExecutorTests: XCTestCase {
             result = $0
         }
 
-        XCTAssertNoThrow(try result?.get())
+        XCTAssertNoThrow(try XCTUnwrap(result).get())
         XCTAssertEqual(trace.events, ["write", "conceal", "activate", "close", "dispatch"])
         XCTAssertEqual(target.activeCheckCount, 2)
     }
@@ -802,7 +827,7 @@ final class HistoryPasteExecutorTests: XCTestCase {
 
         observation.fire()
 
-        XCTAssertNoThrow(try result?.get())
+        XCTAssertNoThrow(try XCTUnwrap(result).get())
         XCTAssertEqual(trace.events, ["write", "conceal", "activate", "close", "dispatch"])
         XCTAssertFalse(executor.hasActivePaste)
     }
@@ -1011,7 +1036,7 @@ private final class InMemoryHistoryStore: TextTestHistoryStoring {
         fetchCount += 1
         onFetch?()
         return entries
-            .filter { $0.activityAt > cutoff }
+            .filter { $0.isFavorite || $0.activityAt > cutoff }
             .sorted {
                 if $0.activityAt != $1.activityAt {
                     return $0.activityAt > $1.activityAt
@@ -1027,10 +1052,9 @@ private final class InMemoryHistoryStore: TextTestHistoryStoring {
     // Mirror the production metadata-only query separately from full reads.
     func fetchPage(since cutoff: Date, after cursor: HistoryPageCursor?, limit: Int) throws -> HistoryPage {
         recordOperation("recent")
-        return try makeFavoritePage(
-            entries: entries.filter { $0.activityAt > cutoff }.sorted {
-                $0.activityAt == $1.activityAt ? $0.id.uuidString > $1.id.uuidString : $0.activityAt > $1.activityAt
-            }, after: cursor, limit: limit, query: nil
+        return makeTestPage(
+            entries: entries.filter { $0.isFavorite || $0.activityAt > cutoff },
+            after: cursor, limit: limit, query: nil
         )
     }
 
@@ -1040,7 +1064,7 @@ private final class InMemoryHistoryStore: TextTestHistoryStoring {
         limit: Int,
         favoritesOnly: Bool
     ) throws -> HistoryPage {
-        try makeFavoritePage(
+        try makeTestPage(
             entries: fetchCurrent(since: cutoff, favoritesOnly: favoritesOnly),
             after: cursor,
             limit: limit,
@@ -1055,7 +1079,7 @@ private final class InMemoryHistoryStore: TextTestHistoryStoring {
         limit: Int,
         favoritesOnly: Bool
     ) throws -> HistoryPage {
-        try makeFavoritePage(
+        try makeTestPage(
             entries: fetchCurrent(since: cutoff, favoritesOnly: favoritesOnly),
             after: cursor,
             limit: limit,
@@ -1123,35 +1147,6 @@ private final class InMemoryHistoryStore: TextTestHistoryStoring {
         operationNames.append(name)
         operationWasOnMainThread.append(Thread.isMainThread)
     }
-
-    private func makeFavoritePage(
-        entries: [HistoryEntry],
-        after cursor: HistoryPageCursor?,
-        limit: Int,
-        query: String?
-    ) throws -> HistoryPage {
-        let ranked = entries.compactMap { entry -> (HistoryEntry, HistorySearchRank?)? in
-            guard let query, !query.isEmpty else { return (entry, nil) }
-            guard let rank = HistorySearchRank.classify(entry: entry, query: query) else { return nil }
-            return (entry, rank)
-        }.sorted {
-            if $0.1 != $1.1 { return ($0.1?.rawValue ?? 0) < ($1.1?.rawValue ?? 0) }
-            if $0.0.activityAt != $1.0.activityAt { return $0.0.activityAt > $1.0.activityAt }
-            return $0.0.id.uuidString > $1.0.id.uuidString
-        }.filter { entry, rank in
-            guard let cursor else { return true }
-            if rank != cursor.searchRank { return (rank?.rawValue ?? 0) > (cursor.searchRank?.rawValue ?? 0) }
-            return entry.activityAt < cursor.activityAt || (entry.activityAt == cursor.activityAt && entry.id.uuidString < cursor.id.uuidString)
-        }
-        let descriptors = ranked.prefix(limit).map { entry, rank in
-            HistoryDisplayMetadata(entry: entry).descriptor(id: entry.id, activityAt: entry.activityAt, rank: rank)
-        }
-        return HistoryPage(
-            descriptors: descriptors,
-            nextCursor: descriptors.last.map { HistoryPageCursor(activityAt: $0.activityAt, id: $0.id, searchRank: $0.searchRank) },
-            hasMore: ranked.count > limit
-        )
-    }
 }
 
 private final class TestHistoryClock: HistoryClock {
@@ -1188,7 +1183,6 @@ private final class FakeActivationClock {
 
 private final class FakeActivationObservation: HistoryTargetActivationObserving {
     var action: (() -> Void)?
-    private(set) var isInvalidated = false
 
     init(action: (() -> Void)? = nil) {
         self.action = action
@@ -1199,7 +1193,6 @@ private final class FakeActivationObservation: HistoryTargetActivationObserving 
     }
 
     func invalidate() {
-        isInvalidated = true
         action = nil
     }
 }

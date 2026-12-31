@@ -6,7 +6,6 @@ import Foundation
 struct CorrectionTriggerGesture {
     private(set) var leftOptionHeld = false
     private var leftOptionClean = false
-    private var startedNeutral = false
     private(set) var neutralArmed = true
     /// Keys pressed before Option. Fast typing releases the last letter after Option goes down.
     private var pressedKeys: Set<Int64> = []
@@ -19,11 +18,10 @@ struct CorrectionTriggerGesture {
         if keyCode == Int64(kVK_Option) {
             let down = flags.contains(.maskAlternate)
             if down, !leftOptionHeld {
-                startedNeutral = neutralArmed
                 leftOptionClean = neutralArmed
                 cancellation = neutralArmed ? nil : .modifierAlreadyHeld
             }
-            if !down, leftOptionHeld, leftOptionClean, startedNeutral,
+            if !down, leftOptionHeld, leftOptionClean,
                enabled, trigger == .leftOption {
                 shouldTrigger = true
             }
@@ -60,7 +58,6 @@ struct CorrectionTriggerGesture {
     mutating func reset(flags: CGEventFlags) {
         leftOptionHeld = false
         leftOptionClean = false
-        startedNeutral = false
         pressedKeys.removeAll()
         cancellation = nil
         neutralArmed = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty

@@ -24,7 +24,6 @@ protocol HistoryRichTextAssetStoring: AnyObject {
     func read(_ representation: HistoryRichTextRepresentationManifest) throws -> Data
     func validate(_ manifest: HistoryRichTextManifest) throws
     func remove(manifest: HistoryRichTextManifest) throws
-    func removeAllOwnedAssets() throws
     func removeOwnedAssets(for occurrenceID: UUID) throws
     func cleanupTemporaryAssets() throws
     func cleanupOrphanAssets(knownOccurrenceIDs: Set<UUID>) throws
@@ -204,31 +203,15 @@ final class HistoryRichTextAssetStore: HistoryRichTextAssetStoring {
         try validate(manifest)
         for representation in manifest.representations {
             let url = try managedURL(for: representation.relativePath)
-            if fileManager.fileExists(atPath: url.path) {
-                try byteCounter.removeFile(at: url)
-            }
+            try byteCounter.removeFile(at: url)
         }
         try removeEmptyOccurrenceDirectory(for: manifest.occurrenceID)
-    }
-
-    func removeAllOwnedAssets() throws {
-        defer { byteCounter.invalidate() }
-        let richURL = rootURL.appendingPathComponent("rich", isDirectory: true)
-        try ensureManagedDirectory(richURL)
-        for url in try fileManager.contentsOfDirectory(at: richURL, includingPropertiesForKeys: nil) {
-            guard UUID(uuidString: url.lastPathComponent) != nil,
-                  isDirectory(url),
-                  !isSymbolicLink(url)
-            else { continue }
-            try fileManager.removeItem(at: url)
-        }
-        try cleanupTemporaryAssets()
     }
 
     func removeOwnedAssets(for occurrenceID: UUID) throws {
         defer { byteCounter.invalidate() }
         let url = rootURL.appendingPathComponent("rich/\(occurrenceID.uuidString)", isDirectory: true)
-        guard fileManager.fileExists(atPath: url.path), isDirectory(url), !isSymbolicLink(url) else { return }
+        guard fileManager.fileExists(atPath: url.path), assetDirectory.isDirectory(url), !assetDirectory.isSymbolicLink(url) else { return }
         try fileManager.removeItem(at: url)
     }
 
@@ -244,8 +227,8 @@ final class HistoryRichTextAssetStore: HistoryRichTextAssetStoring {
         try ensureManagedDirectory(richURL)
         for url in try fileManager.contentsOfDirectory(at: richURL, includingPropertiesForKeys: nil) {
             guard let occurrenceID = UUID(uuidString: url.lastPathComponent),
-                  isDirectory(url),
-                  !isSymbolicLink(url),
+                  assetDirectory.isDirectory(url),
+                  !assetDirectory.isSymbolicLink(url),
                   !knownOccurrenceIDs.contains(occurrenceID)
             else { continue }
             try fileManager.removeItem(at: url)
@@ -264,19 +247,9 @@ final class HistoryRichTextAssetStore: HistoryRichTextAssetStoring {
 
     private func removeEmptyOccurrenceDirectory(for occurrenceID: UUID) throws {
         let url = rootURL.appendingPathComponent("rich/\(occurrenceID.uuidString)")
-        guard fileManager.fileExists(atPath: url.path), isDirectory(url), !isSymbolicLink(url),
+        guard fileManager.fileExists(atPath: url.path), assetDirectory.isDirectory(url), !assetDirectory.isSymbolicLink(url),
               try fileManager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).isEmpty
         else { return }
         try fileManager.removeItem(at: url)
-    }
-
-
-
-    private func isDirectory(_ url: URL) -> Bool {
-        assetDirectory.isDirectory(url)
-    }
-
-    private func isSymbolicLink(_ url: URL) -> Bool {
-        assetDirectory.isSymbolicLink(url)
     }
 }

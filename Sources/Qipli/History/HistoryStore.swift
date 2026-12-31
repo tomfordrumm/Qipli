@@ -112,15 +112,7 @@ final class CoreDataHistoryStore: HistoryStoring {
         )
         let directory = applicationSupport.appendingPathComponent("Qipli", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try self.init(
-            storeURL: directory.appendingPathComponent("History.sqlite"),
-            imageStore: ManagedImageAssetStore(
-                rootURL: directory.appendingPathComponent("ManagedImages", isDirectory: true)
-            ),
-            richTextStore: try HistoryRichTextAssetStore(
-                rootURL: directory.appendingPathComponent("RichText", isDirectory: true)
-            )
-        )
+        try self.init(storeURL: directory.appendingPathComponent("History.sqlite"))
     }
 
     init(
@@ -187,16 +179,7 @@ final class CoreDataHistoryStore: HistoryStoring {
 
     func createImage(items: [ManagedImageCaptureItem], activityAt: Date) throws -> HistoryEntry {
         let occurrenceID = UUID()
-        let manifest: ManagedImageAssetManifest
-        do {
-            manifest = try imageStore.commit(
-                occurrenceID: occurrenceID,
-                items: items,
-                capturedAt: activityAt
-            )
-        } catch {
-            throw error
-        }
+        let manifest = try imageStore.commit(occurrenceID: occurrenceID, items: items, capturedAt: activityAt)
         do {
             return try createImage(manifest: manifest, activityAt: activityAt)
         } catch {
@@ -224,49 +207,19 @@ final class CoreDataHistoryStore: HistoryStoring {
             object.setValue(manifest.representations.first?.typeIdentifier, forKey: "itemTypeIdentifier")
             object.setValue(encodedManifest, forKey: "managedImageManifest")
             do {
-                try Self.updateDisplayMetadata(for: object)
+                let entry = try Self.updateDisplayMetadata(for: object)
                 try context.save()
+                return entry
             } catch {
                 throw ManagedImageStoreError.writeFailed
             }
-            return Self.entry(from: object) ?? HistoryEntry(
-                id: manifest.occurrenceID,
-                text: "",
-                activityAt: activityAt,
-                representations: [HistoryRepresentationDescriptor(kind: .inlineImage, typeIdentifier: manifest.representations.first?.typeIdentifier ?? "public.image")],
-                imageMetadata: manifest.representations.map(\.metadata),
-                managedImages: manifest.representations,
-                managedImageItems: manifest.items,
-                managedImageName: manifest.displayName
-            )
         }
     }
 
     func createReference(items: [HistoryReferenceCaptureItem], activityAt: Date) throws -> HistoryEntry {
         guard !items.isEmpty else { throw HistoryStoreError.unavailable }
         let occurrenceID = UUID()
-        let manifest = HistoryReferenceManifest(
-            occurrenceID: occurrenceID,
-            items: try items.sorted { $0.order < $1.order }.map { item in
-                let bookmarkData: Data?
-                if item.kind == .url {
-                    bookmarkData = nil
-                } else {
-                    guard let url = item.url else { throw HistoryStoreError.referenceUnavailable }
-                    bookmarkData = try url.bookmarkData(options: [])
-                }
-                return HistoryReferenceItemManifest(
-                    id: UUID(),
-                    order: item.order,
-                    kind: item.kind,
-                    typeIdentifier: item.typeIdentifier,
-                    bookmarkData: bookmarkData,
-                    urlString: item.urlString,
-                    metadata: item.metadata
-                )
-            },
-            capturedAt: activityAt
-        )
+        let manifest = try makeReferenceManifest(occurrenceID: occurrenceID, items: items, capturedAt: activityAt)
         let encoded = try JSONEncoder().encode(manifest)
         guard let encodedManifest = String(data: encoded, encoding: .utf8) else {
             throw HistoryStoreError.unavailable
@@ -282,20 +235,12 @@ final class CoreDataHistoryStore: HistoryStoring {
             object.setValue(items.first?.typeIdentifier, forKey: "itemTypeIdentifier")
             object.setValue(encodedManifest, forKey: "referenceManifest")
             do {
-                try Self.updateDisplayMetadata(for: object)
+                let entry = try Self.updateDisplayMetadata(for: object)
                 try context.save()
+                return entry
             } catch {
                 throw HistoryStoreError.unavailable
             }
-            return Self.entry(from: object) ?? HistoryEntry(
-                id: occurrenceID,
-                text: "",
-                activityAt: activityAt,
-                representations: manifest.items.map {
-                    HistoryRepresentationDescriptor(kind: $0.kind, typeIdentifier: $0.typeIdentifier)
-                },
-                referenceMetadata: manifest.items.map(\.metadata)
-            )
         }
     }
 
@@ -308,16 +253,7 @@ final class CoreDataHistoryStore: HistoryStoring {
             throw HistoryStoreError.unavailable
         }
         let occurrenceID = UUID()
-        let imageManifest: ManagedImageAssetManifest
-        do {
-            imageManifest = try imageStore.commit(
-                occurrenceID: occurrenceID,
-                items: imageItems,
-                capturedAt: activityAt
-            )
-        } catch {
-            throw error
-        }
+        let imageManifest = try imageStore.commit(occurrenceID: occurrenceID, items: imageItems, capturedAt: activityAt)
         do {
             let referenceManifest = try makeReferenceManifest(
                 occurrenceID: occurrenceID,
@@ -356,19 +292,9 @@ final class CoreDataHistoryStore: HistoryStoring {
             object.setValue(imageManifest.representations.first?.typeIdentifier, forKey: "itemTypeIdentifier")
             object.setValue(imageString, forKey: "managedImageManifest")
             object.setValue(referenceString, forKey: "referenceManifest")
-            try Self.updateDisplayMetadata(for: object)
+            let entry = try Self.updateDisplayMetadata(for: object)
             try context.save()
-            return Self.entry(from: object) ?? HistoryEntry(
-                id: imageManifest.occurrenceID,
-                text: "",
-                activityAt: activityAt,
-                representations: [],
-                imageMetadata: imageManifest.representations.map(\.metadata),
-                managedImages: imageManifest.representations,
-                managedImageItems: imageManifest.items,
-                managedImageName: imageManifest.displayName,
-                referenceMetadata: referenceManifest.items.map(\.metadata)
-            )
+            return entry
         }
     }
 
@@ -443,7 +369,7 @@ final class CoreDataHistoryStore: HistoryStoring {
         case let .valid(manifest): manifest
         }
         let referenceManifest = try referenceManifest(id: id)
-        guard imageManifest?.occurrenceID == id || referenceManifest?.occurrenceID == id else { return nil }
+        guard imageManifest != nil || referenceManifest != nil else { return nil }
 
         let imagePayloadItems: [(order: Int, payload: [HistoryPasteboardRepresentationPayload])]
         if let imageManifest {
@@ -639,9 +565,9 @@ final class CoreDataHistoryStore: HistoryStoring {
             object.setValue(HistoryRepresentationKind.text.rawValue, forKey: "itemKind")
             object.setValue(0, forKey: "itemOrder")
             object.setValue("public.utf8-plain-text", forKey: "itemTypeIdentifier")
-            try Self.updateDisplayMetadata(for: object)
+            let entry = try Self.updateDisplayMetadata(for: object)
             try context.save()
-            return HistoryEntry(id: id, text: text, activityAt: activityAt)
+            return entry
         }
     }
 
@@ -666,19 +592,12 @@ final class CoreDataHistoryStore: HistoryStoring {
             object.setValue("public.utf8-plain-text", forKey: "itemTypeIdentifier")
             object.setValue(encodedManifest, forKey: "richTextManifest")
             do {
-                try Self.updateDisplayMetadata(for: object)
+                let entry = try Self.updateDisplayMetadata(for: object)
                 try context.save()
+                return entry
             } catch {
-                context.rollback()
                 throw HistoryStoreError.unavailable
             }
-            return Self.entry(from: object) ?? HistoryEntry(
-                id: id,
-                text: text,
-                activityAt: activityAt,
-                representations: [HistoryRepresentationDescriptor(kind: .text, typeIdentifier: "public.utf8-plain-text")],
-                hasRichText: true
-            )
         }
     }
 
@@ -755,9 +674,6 @@ final class CoreDataHistoryStore: HistoryStoring {
         try imageStore.removeAllOwnedAssets()
         try contextSync { context in
             context.reset()
-            if context.hasChanges {
-                try context.save()
-            }
         }
         let coordinator = container.persistentStoreCoordinator
         if let persistentStore = coordinator.persistentStores.first {
@@ -838,7 +754,12 @@ final class CoreDataHistoryStore: HistoryStoring {
     private func contextSync<T>(_ body: (NSManagedObjectContext) throws -> T) throws -> T {
         var result: Result<T, Error>!
         context.performAndWait {
-            result = Result { try body(context) }
+            do {
+                result = .success(try body(context))
+            } catch {
+                if context.hasChanges { context.rollback() }
+                result = .failure(error)
+            }
         }
         return try result.get()
     }
@@ -863,23 +784,14 @@ final class CoreDataHistoryStore: HistoryStoring {
             unleasedPredicate
         ])
         let expiredObjects = try context.fetch(manifestRequest)
-        for object in expiredObjects where Self.manifest(from: object) != nil || Self.richTextManifest(from: object) != nil {
+        for object in expiredObjects {
             object.setValue(true, forKey: "managedImageDeletionPending")
         }
         if context.hasChanges {
             try context.save()
         }
         for object in expiredObjects {
-            if let manifest = Self.manifest(from: object) {
-                try imageStore.remove(manifest: manifest)
-            }
-            if let manifest = Self.richTextManifest(from: object) {
-                try richTextStore.remove(manifest: manifest)
-            } else if object.value(forKey: "richTextManifest") as? String != nil {
-                if let id = object.value(forKey: "id") as? UUID {
-                    try richTextStore.removeOwnedAssets(for: id)
-                }
-            }
+            try removeAssets(for: object)
         }
         let request = NSFetchRequest<NSFetchRequestResult>(entityName: Self.entityName)
         request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
@@ -1042,7 +954,8 @@ final class CoreDataHistoryStore: HistoryStoring {
         )
     }
 
-    private static func updateDisplayMetadata(for object: NSManagedObject) throws {
+    @discardableResult
+    private static func updateDisplayMetadata(for object: NSManagedObject) throws -> HistoryEntry {
         guard let entry = entry(from: object) else { throw HistoryStoreError.unavailable }
         object.setValue(try JSONEncoder().encode(HistoryDisplayMetadata(entry: entry)), forKey: "displayMetadata")
         object.setValue(isRenderable(entry), forKey: "isRenderable")
@@ -1052,6 +965,7 @@ final class CoreDataHistoryStore: HistoryStoring {
             ? entry.referenceMetadata.filter { $0.typeIdentifier == "public.url" }.flatMap { [$0.domain, $0.searchText].compactMap { $0 } }
             : nil
         object.setValue(try urls.map { try JSONEncoder().encode($0) }, forKey: "searchURLValues")
+        return entry
     }
 
     private func backfillDisplayMetadata() throws {
@@ -1211,20 +1125,29 @@ final class CoreDataHistoryStore: HistoryStoring {
         }
     }
 
+    private func removeAssets(for object: NSManagedObject) throws {
+        guard let id = object.value(forKey: "id") as? UUID else { throw HistoryStoreError.unavailable }
+        if object.value(forKey: "managedImageManifest") != nil {
+            if let manifest = Self.manifest(from: object), manifest.occurrenceID == id {
+                try imageStore.remove(manifest: manifest)
+            } else {
+                try imageStore.removeOwnedAssets(for: id)
+            }
+        }
+        if object.value(forKey: "richTextManifest") != nil {
+            if let manifest = Self.richTextManifest(from: object), manifest.occurrenceID == id {
+                try richTextStore.remove(manifest: manifest)
+            } else {
+                try richTextStore.removeOwnedAssets(for: id)
+            }
+        }
+    }
+
     private func cleanupPendingImageDeletions(in context: NSManagedObjectContext) throws {
         let request = NSFetchRequest<NSManagedObject>(entityName: Self.entityName)
         request.predicate = NSPredicate(format: "managedImageDeletionPending == YES")
         for object in try context.fetch(request) {
-            if let manifest = Self.manifest(from: object) {
-                try imageStore.remove(manifest: manifest)
-            } else if let id = object.value(forKey: "id") as? UUID {
-                try imageStore.removeOwnedAssets(for: id)
-            }
-            if let manifest = Self.richTextManifest(from: object) {
-                try richTextStore.remove(manifest: manifest)
-            } else if let id = object.value(forKey: "id") as? UUID {
-                try richTextStore.removeOwnedAssets(for: id)
-            }
+            try removeAssets(for: object)
             context.delete(object)
         }
         if context.hasChanges {
@@ -1334,7 +1257,8 @@ final class CoreDataHistoryStore: HistoryStoring {
                   let encoded = object.value(forKey: "managedImageManifest") as? String
             else { return .absent }
             guard let data = encoded.data(using: .utf8),
-                  let manifest = try? JSONDecoder().decode(ManagedImageAssetManifest.self, from: data)
+                  let manifest = try? JSONDecoder().decode(ManagedImageAssetManifest.self, from: data),
+                  manifest.occurrenceID == id
             else { return .corrupt }
             return .valid(manifest)
         }
@@ -1345,8 +1269,12 @@ final class CoreDataHistoryStore: HistoryStoring {
             let request = NSFetchRequest<NSManagedObject>(entityName: Self.entityName)
             request.fetchLimit = 1
             request.predicate = NSPredicate(format: "id == %@", id as CVarArg)
-            guard let object = try context.fetch(request).first else { return nil }
-            return Self.referenceManifest(from: object)
+            guard let object = try context.fetch(request).first,
+                  object.value(forKey: "referenceManifest") != nil else { return nil }
+            guard let manifest = Self.referenceManifest(from: object),
+                  manifest.occurrenceID == id, !manifest.items.isEmpty
+            else { throw HistoryStoreError.referenceUnavailable }
+            return manifest
         }
     }
 
@@ -1359,7 +1287,8 @@ final class CoreDataHistoryStore: HistoryStoring {
                   let encoded = object.value(forKey: "richTextManifest") as? String
             else { return .absent }
             guard let data = encoded.data(using: .utf8),
-                  let manifest = try? JSONDecoder().decode(HistoryRichTextManifest.self, from: data)
+                  let manifest = try? JSONDecoder().decode(HistoryRichTextManifest.self, from: data),
+                  manifest.occurrenceID == id
             else { return .corrupt }
             return .valid(manifest)
         }

@@ -120,30 +120,18 @@ enum StackNextOccurrenceResolver {
         didInspect: (() -> Void)? = nil
     ) -> Int? {
         var pendingFallback: Int?
-        switch direction {
-        case .direct:
-            for index in occurrences.indices {
-                didInspect?()
-                let occurrence = occurrences[index]
-                if occurrence.id == reactivationPriorityID, occurrence.state == .used {
-                    return index
-                }
-                if pendingFallback == nil, isPasteCandidate(occurrence.state) {
-                    pendingFallback = index
-                    if reactivationPriorityID == nil { return index }
-                }
+        let direct = direction == .direct
+        let start = direct ? 0 : occurrences.count - 1
+        let end = direct ? occurrences.count : -1
+        for index in stride(from: start, to: end, by: direct ? 1 : -1) {
+            didInspect?()
+            let occurrence = occurrences[index]
+            if occurrence.id == reactivationPriorityID, occurrence.state == .used {
+                return index
             }
-        case .reverse:
-            for index in occurrences.indices.reversed() {
-                didInspect?()
-                let occurrence = occurrences[index]
-                if occurrence.id == reactivationPriorityID, occurrence.state == .used {
-                    return index
-                }
-                if pendingFallback == nil, isPasteCandidate(occurrence.state) {
-                    pendingFallback = index
-                    if reactivationPriorityID == nil { return index }
-                }
+            if pendingFallback == nil, isPasteCandidate(occurrence.state) {
+                pendingFallback = index
+                if reactivationPriorityID == nil { return index }
             }
         }
         return pendingFallback
@@ -569,15 +557,17 @@ final class StackSessionController: ObservableObject {
         return true
     }
 
+    private func acceptsCapture(_ context: StackCaptureContext?, observedChangeCount: Int) -> Bool {
+        guard let context else { return false }
+        return session?.captureContext == context && observedChangeCount > context.captureAfterChangeCount
+    }
+
     func recordCaptureNotice(
         _ message: String?,
         observedChangeCount: Int,
         for captureContext: StackCaptureContext?
     ) {
-        guard let captureContext,
-              session?.captureContext == captureContext,
-              observedChangeCount > captureContext.captureAfterChangeCount
-        else { return }
+        guard acceptsCapture(captureContext, observedChangeCount: observedChangeCount) else { return }
         setCaptureNotice(message)
     }
 
@@ -588,10 +578,7 @@ final class StackSessionController: ObservableObject {
         observedChangeCount: Int,
         for captureContext: StackCaptureContext?
     ) {
-        guard let captureContext,
-              session?.captureContext == captureContext,
-              observedChangeCount > captureContext.captureAfterChangeCount
-        else { return }
+        guard acceptsCapture(captureContext, observedChangeCount: observedChangeCount) else { return }
         setNonTextCaptureFailureMessage(nil)
         setNonTextCaptureNotice(true)
     }
@@ -601,10 +588,7 @@ final class StackSessionController: ObservableObject {
         observedChangeCount: Int,
         for captureContext: StackCaptureContext?
     ) {
-        guard let captureContext,
-              session?.captureContext == captureContext,
-              observedChangeCount > captureContext.captureAfterChangeCount
-        else { return }
+        guard acceptsCapture(captureContext, observedChangeCount: observedChangeCount) else { return }
         setNonTextCaptureFailureMessage(message)
         setNonTextCaptureNotice(false)
     }
@@ -614,10 +598,7 @@ final class StackSessionController: ObservableObject {
         observedChangeCount: Int,
         for captureContext: StackCaptureContext?
     ) {
-        guard let captureContext,
-              session?.captureContext == captureContext,
-              observedChangeCount > captureContext.captureAfterChangeCount
-        else { return }
+        guard acceptsCapture(captureContext, observedChangeCount: observedChangeCount) else { return }
         setCaptureError(true)
     }
 
@@ -673,11 +654,7 @@ final class StackSessionController: ObservableObject {
     /// This is called synchronously by the active event tap. It changes only
     /// private domain state; the deferred executor publishes the processing
     /// UI state after the current event-loop turn.
-    func acceptNextPasteInput() -> StackPasteInputDisposition {
-        acceptNextPasteInput(pasteboardChangeCount: nil)
-    }
-
-    func acceptNextPasteInput(pasteboardChangeCount: Int?) -> StackPasteInputDisposition {
+    func acceptNextPasteInput(pasteboardChangeCount: Int? = nil) -> StackPasteInputDisposition {
         guard let session else { return .passThrough }
         guard session.reservedOccurrenceID == nil else { return .consume }
         guard session.reserveNextOccurrenceForPaste(pasteboardChangeCount: pasteboardChangeCount) != nil else { return .passThrough }

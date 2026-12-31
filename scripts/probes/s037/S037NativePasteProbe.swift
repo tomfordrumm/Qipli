@@ -93,7 +93,7 @@ final class S037NativePasteProbe: NSObject, NSApplicationDelegate {
               NSWorkspace.shared.frontmostApplication?.processIdentifier == fixture.processIdentifier else {
             if let fixture, !fixture.isTerminated, focusAttempts < 5 {
                 focusAttempts += 1
-                fixture.activate(options: [.activateIgnoringOtherApps])
+                fixture.activate(options: [])
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.runCase() }
                 return
             }

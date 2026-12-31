@@ -7,17 +7,6 @@ enum AccessibilityPermissionState: Equatable {
     case denied
     case granted
 
-    var menuDescription: String {
-        switch self {
-        case .notRequested:
-            "Accessibility access needed"
-        case .denied:
-            "Accessibility access denied"
-        case .granted:
-            "Global input ready"
-        }
-    }
-
     var explanation: String {
         switch self {
         case .notRequested:
@@ -30,7 +19,6 @@ enum AccessibilityPermissionState: Equatable {
     }
 }
 
-/// The only production type that calls the Accessibility APIs.
 final class AccessibilityPermissionService: ObservableObject, AccessibilityPermissionChecking {
     @Published private(set) var state: AccessibilityPermissionState
 

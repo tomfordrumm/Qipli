@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import os
 import XCTest
 @testable import Qipli
 
@@ -509,6 +510,50 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
         }
     }
 
+    func testFreshSelectionRejectsRangeChangesButAllowsEditorsWithoutRanges() async throws {
+        enum Scenario: CaseIterable { case beforeCopy, duringCopy, beforePaste, unsupported }
+        for scenario in Scenario.allCases {
+            let board = NSPasteboard(name: .init("QipliFreshRangeTests.\(UUID())"))
+            defer { board.releaseGlobally() }
+            XCTAssertTrue(board.setString("original", forType: .string))
+            let client = NativeMetadataClient()
+            if scenario != .unsupported { client.selectedRange = CFRange(location: 1, length: 3) }
+            let moved = CFRange(location: 4, length: 3)
+            var copies = 0
+            var pastes = 0
+            let native = NativeLayoutCorrectionTransport(pasteboard: board, axClient: client,
+                frontmostPID: { 77 }, postEvent: { event, _, _ in
+                    guard event.type == .keyUp else { return }
+                    switch event.getIntegerValueField(.keyboardEventKeycode) {
+                    case Int64(kVK_ANSI_C):
+                        copies += 1
+                        board.clearContents()
+                        XCTAssertTrue(board.setString("abc", forType: .string))
+                        if scenario == .duringCopy { client.selectedRange = moved }
+                    case Int64(kVK_ANSI_V): pastes += 1
+                    default: XCTFail("Unexpected event")
+                    }
+                })
+            native.configurePasteboard(registerSelfWrite: { _ in }, beginCopy: {}, endCopy: {})
+            _ = try await native.prepare(pid: 77)
+            if scenario == .beforeCopy { client.selectedRange = moved }
+            do {
+                let copied = try await native.copySelection(pid: 77, isFresh: { true })
+                XCTAssertEqual(copied, "abc")
+                if scenario == .beforePaste { client.selectedRange = moved }
+                try await native.pasteSelection("xyz", pid: 77, isFresh: { true })
+                XCTAssertEqual(scenario, .unsupported)
+            } catch {
+                XCTAssertNotEqual(scenario, .unsupported)
+                XCTAssertEqual(error as? CorrectionAXError, .verification)
+            }
+            XCTAssertEqual(copies, scenario == .beforeCopy ? 0 : 1)
+            XCTAssertEqual(pastes, scenario == .unsupported ? 1 : 0)
+            await native.finish()
+            XCTAssertEqual(board.string(forType: .string), "original")
+        }
+    }
+
     func testNativePasteConfirmationObservesTheCaretAfterInsertedText() async throws {
         enum Editor { case applies, ignoresPaste, hidesRange, losesFocusAccess, inputChanges }
         for behavior in [Editor.applies, .ignoresPaste, .hidesRange, .losesFocusAccess, .inputChanges] {
@@ -598,7 +643,7 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
             let client = NativeMetadataClient()
             client.selectedRange = CFRange(location: editor.selectedRange().location, length: 0)
             var arrows = 0
-            var trail: [DiagnosticDetails] = []
+            let observations = OSAllocatedUnfairLock(initialState: [DiagnosticDetails]())
             func report() {
                 let range = editor.selectedRange()
                 // An editor whose AX offsets differ from the UTF-16 selection but keep its length.
@@ -634,7 +679,9 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
                 })
             native.configurePasteboard(registerSelfWrite: { _ in }, beginCopy: {}, endCopy: {})
             native.setTrace(CorrectionDiagnosticTrace { stage, reason, details in
-                if stage == .selection, reason == .observed, let details { trail.append(details) }
+                if stage == .selection, reason == .observed, let details {
+                    observations.withLock { $0.append(details) }
+                }
             })
             _ = try await native.prepare(pid: 77)
             do {
@@ -646,6 +693,7 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
                 XCTAssertEqual(error as? CorrectionAXError, .verification)
                 XCTAssertEqual(editor.string, "before " + original)
             }
+            let trail = observations.withLock { $0 }
             XCTAssertFalse(trail.isEmpty)
             XCTAssertTrue(trail.allSatisfy { $0.rangeLocation == 7 && $0.rangeLength == original.utf16.count })
             if behavior == .offsetRanges { XCTAssertEqual(trail.last?.matches, false) }
@@ -677,6 +725,14 @@ final class LayoutCorrectionCoordinatorTests: XCTestCase {
         let records = try rows.map { try decoder.decode(DiagnosticRecord.self, from: Data($0)) }
         let triggerRecord = try XCTUnwrap(records.first { $0.stage == .trigger })
         XCTAssertEqual(triggerRecord.details?.targetBundleID, "com.example.editor")
+        let word = try XCTUnwrap(records.first { $0.stage == .wordProof && $0.reason == .started }?.details)
+        XCTAssertEqual(word.wordUnits, 1)
+        XCTAssertEqual(word.trailingSpaces, 0)
+        XCTAssertNotNil(word.wordAgeMilliseconds)
+        let mapping = try XCTUnwrap(records.first { $0.stage == .mapping && $0.reason == .passed }?.details)
+        XCTAssertEqual(mapping.sourceCount, 3)
+        XCTAssertEqual(mapping.sourceIndex, 0)
+        XCTAssertEqual(mapping.destinationIndex, 1)
         let terminals = records.filter { $0.stage == .finished }
         XCTAssertEqual(terminals.count, 2)
         for terminal in terminals {

@@ -42,9 +42,7 @@ final class SettingsWindowController {
         if let section {
             viewModel.select(section)
         }
-        let inputStatus = refreshSystemState()
-        viewModel.refresh(inputStatus: inputStatus)
-        viewModel.refreshCorrectionSources()
+        refresh()
 
         let settingsWindow = window ?? makeWindow()
         if window == nil {

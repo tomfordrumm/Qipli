@@ -80,7 +80,7 @@ final class SecureUpdaterSettingsTests: XCTestCase {
         let updater = FakeSecureUpdater(snapshot: snapshot)
         let viewModel = SettingsViewModel(
             shortcutPreferences: ShortcutPreferences(defaults: defaults, storageKey: "shortcuts"),
-            launchAtLoginService: FakeUpdateLaunchAtLoginService(),
+            launchAtLoginService: FakeLaunchAtLoginService(),
             secureUpdater: updater
         )
         return (
@@ -106,7 +106,6 @@ private final class FakeSecureUpdater: SecureUpdaterServicing {
     func stop() {}
 
     func checkForUpdates() {
-        guard snapshot.canCheckForUpdates else { return }
         manualCheckCount += 1
     }
 
@@ -123,11 +122,4 @@ private final class FakeSecureUpdater: SecureUpdaterServicing {
         self.snapshot = snapshot
         onStateChange?(snapshot)
     }
-}
-
-private final class FakeUpdateLaunchAtLoginService: LaunchAtLoginServicing {
-    var status: LaunchAtLoginStatus = .notRegistered
-    func register() throws { status = .enabled }
-    func unregister() throws { status = .notRegistered }
-    func openSystemSettings() {}
 }

@@ -2,7 +2,6 @@ import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
 
-/// Core Graphics adapter. Its active filter consumes only Qipli's exact untagged global hotkeys.
 final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispatching, TaggedCopyCommandDispatching, TaggedMoveCommandDispatching {
     var onHotKey: ((GlobalHotKey) -> Void)?
     var onEscape: (() -> Void)?
@@ -134,7 +133,7 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
         historyHotKey.update(binding)
     }
 
-    func updateCorrectionContext(source: CorrectionSource?, targetPID: pid_t, sourceID: String, enabled: Bool) {
+    func updateCorrectionContext(source: CorrectionSource?, targetPID: pid_t, sourceID: String) {
         correctionClassifier.install(source: source, targetPID: targetPID)
         correctionLedger.setActiveSourceID(sourceID)
         // D-052 captures AX only on an explicit correction. No background polling.
@@ -147,7 +146,7 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
         correctionTrigger = trigger
     }
 
-    /// Platform-spike APIs for command dispatchers. They never read or log pasteboard content.
+    /// Tagged command dispatchers never read or log pasteboard content.
     @discardableResult
     func postTaggedCommandV() -> Bool {
         postTaggedCommand(keyCode: CGKeyCode(kVK_ANSI_V))
@@ -257,7 +256,6 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
             let shouldTrigger = correctionGesture.flagsChanged(
                 keyCode: keyCode, flags: event.flags, trigger: trigger, enabled: enabled
             )
-            correctionLedger.setLeftOption(correctionGesture.leftOptionHeld)
             if shouldTrigger {
                 DispatchQueue.main.async { [weak self] in self?.onCorrectionTrigger?() }
             } else if wasHeld, !correctionGesture.leftOptionHeld, enabled, trigger == .leftOption,
@@ -317,12 +315,6 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
             }
         case .keyUp:
             correctionGesture.keyUp(keyCode: keyCode)
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            diagnostics?.record(stage: .inputListener, reason: type == .tapDisabledByTimeout ? .tapTimeout : .tapDisabled)
-            correctionLedger.resetWordMetadata(reason: .listenerInterrupted)
-            correctionLedger.markCompositionUncertain()
-            correctionGesture.reset(flags: [.maskAlternate])
-            scheduleCorrectionInvalidation(preserveWordBaseline: false)
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             correctionGesture.mouseDown()
             guard isCorrectionEnabledForInput else { return }
@@ -363,10 +355,6 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
 
     private func handle(type: CGEventType, event: CGEvent, action: GlobalInputAction?) {
         switch type {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
-            DispatchQueue.main.async { [weak self] in
-                self?.recoverFromDisabledTap()
-            }
         case .keyDown:
             recoveryPolicy.recordHealthyEvent()
             guard let action else { return }
@@ -418,14 +406,6 @@ final class CGEventTapAdapter: GlobalInputEventAdapting, TaggedPasteCommandDispa
             return .pasteStack
         }
         return nil
-    }
-
-    /// This is the full active-filter contract before stack traversal starts.
-    static func consumedHotKey(type: CGEventType, event: CGEvent) -> GlobalHotKey? {
-        guard case let .hotKey(hotKey) = consumedAction(type: type, event: event, stackSessionIsActive: false) else {
-            return nil
-        }
-        return hotKey
     }
 
     /// Full active-filter contract. Ordinary Command-V reaches Paste Stack first,

@@ -208,8 +208,8 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
     private func makeController() -> (
         controller: OnboardingWindowController,
-        launchService: OnboardingFakeLaunchAtLoginService,
-        activator: OnboardingFakeApplicationActivator,
+        launchService: FakeLaunchAtLoginService,
+        activator: FakeSettingsApplicationActivator,
         requestAccessCount: () -> Int,
         completionCount: () -> Int,
         cleanup: () -> Void
@@ -218,13 +218,13 @@ final class OnboardingWindowControllerTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         let preferences = ShortcutPreferences(defaults: defaults, storageKey: "shortcuts")
-        let launchService = OnboardingFakeLaunchAtLoginService()
+        let launchService = FakeLaunchAtLoginService()
         let settingsViewModel = SettingsViewModel(
             shortcutPreferences: preferences,
             launchAtLoginService: launchService
         )
         let permissionService = AccessibilityPermissionService(trustChecker: { false })
-        let activator = OnboardingFakeApplicationActivator()
+        let activator = FakeSettingsApplicationActivator()
         final class Counters {
             var requestAccess = 0
             var completion = 0
@@ -263,38 +263,5 @@ private final class FakeOnboardingCompletionStore: OnboardingCompletionStoring {
     func markCompleted() {
         markCount += 1
         isCompleted = true
-    }
-}
-
-private final class OnboardingFakeLaunchAtLoginService: LaunchAtLoginServicing {
-    var status: LaunchAtLoginStatus = .notRegistered
-    private(set) var registerCount = 0
-    private(set) var unregisterCount = 0
-
-    func register() throws {
-        registerCount += 1
-        status = .enabled
-    }
-
-    func unregister() throws {
-        unregisterCount += 1
-        status = .notRegistered
-    }
-
-    func openSystemSettings() {}
-}
-
-@MainActor
-private final class OnboardingFakeApplicationActivator: QipliApplicationActivating {
-    var isActive = true
-    private(set) var activationCount = 0
-    private(set) var userInitiatedActivationCount = 0
-
-    func requestActivation() {
-        activationCount += 1
-    }
-
-    func requestUserInitiatedActivation() {
-        userInitiatedActivationCount += 1
     }
 }

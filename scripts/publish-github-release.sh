@@ -59,7 +59,6 @@ if [[ -n "$highest_build" ]] && (( build_number <= highest_build )); then
     fail "build $build_number is not greater than published build $highest_build"
 fi
 
-release_state=""
 if release_state=$(gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null); then
     [[ "$release_state" == "true" ]] \
         || fail "release $release_tag is already published and immutable"
@@ -104,6 +103,22 @@ gh release upload "$release_tag" \
     --repo "$GITHUB_REPOSITORY" \
     --clobber
 
+verify_downloads() {
+    local assets="$1" extracted="$2"
+    (
+        cd "$assets"
+        shasum -a 256 -c "$zip_checksum_name"
+        shasum -a 256 -c "$dmg_checksum_name"
+    )
+    /usr/bin/cmp "$assets/$dmg_name" "$assets/$stable_dmg_name"
+    /usr/bin/cmp "$zip_path" "$assets/$zip_name"
+    /usr/bin/cmp "$dmg_path" "$assets/$dmg_name"
+    mkdir -p "$extracted"
+    ditto -x -k "$assets/$zip_name" "$extracted"
+    "$script_dir/verify-signed-app.sh" --mode release --team-id "$QIPLI_DEVELOPMENT_TEAM" "$extracted/Qipli.app"
+    "$script_dir/verify-dmg.sh" --mode release --team-id "$QIPLI_DEVELOPMENT_TEAM" "$assets/$dmg_name"
+}
+
 candidate_dir="$work_dir/candidate"
 mkdir -p "$candidate_dir"
 gh release download "$release_tag" \
@@ -115,23 +130,7 @@ gh release download "$release_tag" \
     --pattern "$dmg_checksum_name" \
     --pattern "$stable_dmg_name" \
     --clobber
-(
-    cd "$candidate_dir"
-    shasum -a 256 -c "$zip_checksum_name"
-    shasum -a 256 -c "$dmg_checksum_name"
-)
-/usr/bin/cmp "$candidate_dir/$dmg_name" "$candidate_dir/$stable_dmg_name"
-candidate_app_dir="$work_dir/candidate-app"
-mkdir -p "$candidate_app_dir"
-ditto -x -k "$candidate_dir/$zip_name" "$candidate_app_dir"
-"$script_dir/verify-signed-app.sh" \
-    --mode release \
-    --team-id "$QIPLI_DEVELOPMENT_TEAM" \
-    "$candidate_app_dir/Qipli.app"
-"$script_dir/verify-dmg.sh" \
-    --mode release \
-    --team-id "$QIPLI_DEVELOPMENT_TEAM" \
-    "$candidate_dir/$dmg_name"
+verify_downloads "$candidate_dir" "$work_dir/candidate-app"
 
 gh release edit "$release_tag" \
     --repo "$GITHUB_REPOSITORY" \
@@ -153,23 +152,7 @@ do
         --output "$public_dir/$public_asset" \
         "$public_base_url/$public_asset"
 done
-(
-    cd "$public_dir"
-    shasum -a 256 -c "$zip_checksum_name"
-    shasum -a 256 -c "$dmg_checksum_name"
-)
-/usr/bin/cmp "$public_dir/$dmg_name" "$public_dir/$stable_dmg_name"
-public_app_dir="$work_dir/public-app"
-mkdir -p "$public_app_dir"
-ditto -x -k "$public_dir/$zip_name" "$public_app_dir"
-"$script_dir/verify-signed-app.sh" \
-    --mode release \
-    --team-id "$QIPLI_DEVELOPMENT_TEAM" \
-    "$public_app_dir/Qipli.app"
-"$script_dir/verify-dmg.sh" \
-    --mode release \
-    --team-id "$QIPLI_DEVELOPMENT_TEAM" \
-    "$public_dir/$dmg_name"
+verify_downloads "$public_dir" "$work_dir/public-app"
 
 latest_dmg_path="$work_dir/latest-$stable_dmg_name"
 latest_dmg_url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$stable_dmg_name"

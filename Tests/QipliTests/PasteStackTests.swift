@@ -37,6 +37,25 @@ final class StackSessionControllerTests: XCTestCase {
         }
     }
 
+    func testClearAllWaitsForQueuedCopiesAndAllowsNewCopies() async {
+        let store = StackTestHistoryStore()
+        let history = HistoryViewModel(service: HistoryService(store: store))
+        let coordinator = StackCollectionCaptureCoordinator(historyViewModel: history, stackSessionController: StackSessionController())
+        let monitor = PasteboardMonitor(pasteboard: FakePasteboard(changeCount: 2)) { _ in }
+        coordinator.enqueueExternalText("first", observedChangeCount: 1, stackCaptureContext: nil)
+        coordinator.enqueueExternalText("second", observedChangeCount: 2, stackCaptureContext: nil)
+        XCTAssertEqual(coordinator.pendingCount, 2)
+        let success = await coordinator.clearHistory(monitor: monitor)
+        XCTAssertTrue(success)
+        await coordinator.drainPendingCaptures()
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertEqual(history.state, .empty)
+
+        coordinator.enqueueExternalText("third", observedChangeCount: 3, stackCaptureContext: nil)
+        await coordinator.drainPendingCaptures()
+        XCTAssertEqual(store.entries.map(\.text), ["third"])
+    }
+
     func testStartIsUniqueAndAppendsExactDuplicateUnicodeOccurrences() {
         let controller = StackSessionController()
         let entry = HistoryEntry(id: UUID(), text: "same 🦊\nvalue", activityAt: .now)
@@ -175,7 +194,6 @@ final class StackSessionControllerTests: XCTestCase {
 
         XCTAssertEqual(StackPreview.text(for: fullText).count, StackPreview.maximumCharacters + 1)
         XCTAssertTrue(StackPreview.text(for: fullText).hasSuffix("…"))
-        XCTAssertEqual(fullText.count, StackPreview.maximumCharacters + 1)
     }
 
     func testDirectAndReverseChooseDeterministicNextForEmptySingleAndManyOccurrences() {
@@ -275,9 +293,7 @@ final class StackSessionControllerTests: XCTestCase {
         XCTAssertEqual(controller.nextOccurrence?.id, initial[2].id)
 
         XCTAssertEqual(PasteStackPanelAccessibility.directionLabel, "Traversal direction")
-        XCTAssertEqual(PasteStackPanelAccessibility.nextItemLabel, "Next item")
 
-        XCTAssertEqual(PasteStackPanelControlState(occurrenceCount: 0, canAdjustTraversal: true), .init(occurrenceCount: 0, canAdjustTraversal: true))
         XCTAssertFalse(PasteStackPanelControlState(occurrenceCount: 0, canAdjustTraversal: true).canReorder)
         XCTAssertTrue(PasteStackPanelControlState(occurrenceCount: 1, canAdjustTraversal: true).canChooseDirection)
         XCTAssertFalse(PasteStackPanelControlState(occurrenceCount: 1, canAdjustTraversal: true).canReorder)
@@ -287,7 +303,7 @@ final class StackSessionControllerTests: XCTestCase {
 
     func testDirectionToggleAndAccessibleMoveAdmissionDescribeOnlyAvailableActions() {
         XCTAssertEqual(
-            PasteStackDirectionToggleConfiguration.resolve(direction: .direct),
+            PasteStackDirectionToggleConfiguration.resolve(direction: .direct, isVertical: true),
             .init(
                 iconSystemName: "arrow.down",
                 nextDirection: .reverse,
@@ -296,7 +312,7 @@ final class StackSessionControllerTests: XCTestCase {
             )
         )
         XCTAssertEqual(
-            PasteStackDirectionToggleConfiguration.resolve(direction: .reverse),
+            PasteStackDirectionToggleConfiguration.resolve(direction: .reverse, isVertical: true),
             .init(
                 iconSystemName: "arrow.up",
                 nextDirection: .direct,
@@ -313,13 +329,13 @@ final class StackSessionControllerTests: XCTestCase {
             occurrenceCount: 3,
             canAdjustTraversal: false
         ).accessibilityMoveDirections(position: 1).isEmpty)
-        XCTAssertEqual(PasteStackPanelAccessibility.moveActionLabel(direction: .up), "Move Up")
-        XCTAssertEqual(PasteStackPanelAccessibility.moveActionLabel(direction: .down), "Move Down")
+        XCTAssertEqual(PasteStackPanelAccessibility.moveActionLabel(direction: .up, isVertical: true), "Move Up")
+        XCTAssertEqual(PasteStackPanelAccessibility.moveActionLabel(direction: .down, isVertical: true), "Move Down")
     }
 
     func testStackPanelIntentsDeferEachControllerPublicationUntilScheduledActionRuns() {
         let controller = configuredController(with: ["one", "two"])
-        let scheduler = QueuedStackIntentScheduler()
+        let scheduler = QueuedFinishScheduler()
         let executor = makeIntentExecutor(controller: controller, scheduler: scheduler)
         let original = controller.occurrences
 
@@ -343,7 +359,7 @@ final class StackSessionControllerTests: XCTestCase {
         XCTAssertEqual(controller.acceptNextPasteInput(), .consumeAndDispatch)
         XCTAssertTrue(controller.completePasteReservation(try! XCTUnwrap(controller.currentPasteReservation)))
 
-        let scheduler = QueuedStackIntentScheduler()
+        let scheduler = QueuedFinishScheduler()
         let executor = PasteStackPanelIntentExecutor(
             occurrences: { controller.occurrences },
             canAdjustTraversal: { controller.canAdjustTraversal },
@@ -357,14 +373,12 @@ final class StackSessionControllerTests: XCTestCase {
         XCTAssertEqual(scheduler.pendingCount, 1)
         scheduler.runNext()
         XCTAssertEqual(controller.reactivationPriorityID, usedID)
-        XCTAssertEqual(PasteStackPanelAccessibility.reactivatedNextItemLabel, "Reactivated item is next")
-        XCTAssertEqual(PasteStackPanelAccessibility.reactivatingItemLabel, "Preparing reactivated item")
         XCTAssertEqual(PasteStackPanelAccessibility.reactivateLabel(position: 1), "Reactivate used item 2")
     }
 
     func testDeferredReorderUsesCapturedIDsAndRejectsAppendRaceAtomically() {
         let controller = configuredController(with: ["one", "two"])
-        let scheduler = QueuedStackIntentScheduler()
+        let scheduler = QueuedFinishScheduler()
         let executor = makeIntentExecutor(controller: controller, scheduler: scheduler)
         let original = controller.occurrences
 
@@ -379,7 +393,7 @@ final class StackSessionControllerTests: XCTestCase {
 
     func testDeferredIntentsAreRejectedWhenTraversalLocksOrSessionCancelsFirst() {
         let lockedController = configuredController(with: ["one", "two"])
-        let lockedScheduler = QueuedStackIntentScheduler()
+        let lockedScheduler = QueuedFinishScheduler()
         let lockedExecutor = makeIntentExecutor(controller: lockedController, scheduler: lockedScheduler)
         lockedExecutor.execute(.setTraversalDirection(.reverse))
         XCTAssertTrue(lockedController.markTraversalStarted())
@@ -387,7 +401,7 @@ final class StackSessionControllerTests: XCTestCase {
         XCTAssertEqual(lockedController.traversalDirection, .direct)
 
         let canceledController = configuredController(with: ["one", "two"])
-        let canceledScheduler = QueuedStackIntentScheduler()
+        let canceledScheduler = QueuedFinishScheduler()
         let canceledExecutor = makeIntentExecutor(controller: canceledController, scheduler: canceledScheduler)
         canceledExecutor.execute(.moveOccurrence(canceledController.occurrences[1].id, by: -1))
         canceledController.cancel()
@@ -613,18 +627,20 @@ final class StackSessionControllerTests: XCTestCase {
     }
 
     func testSequentialPasteReverseUsesExactOccurrenceIDsAndPreservesUnicodeMultilineText() {
-        let controller = configuredController(with: ["alpha", "βeta\nline", "alpha"])
+        let controller = configuredController(with: ["alpha", "βeta\nline", "gamma"])
+        let expectedIDs = controller.occurrences.map(\.id).reversed()
         XCTAssertTrue(controller.setTraversalDirection(.reverse))
         let writer = StackPasteWriter(changeCount: 10)
         let dispatcher = StackPasteDispatcher(results: [true, true, true])
         let executor = makeSequentialExecutor(controller: controller, writer: writer, dispatcher: dispatcher)
 
-        while controller.hasPendingOccurrence {
+        for id in expectedIDs {
             XCTAssertEqual(controller.acceptNextPasteInput(), .consumeAndDispatch)
+            XCTAssertEqual(controller.currentPasteReservation?.occurrence.id, id)
             executor.executeReservedPaste()
         }
 
-        XCTAssertEqual(writer.texts, ["alpha", "βeta\nline", "alpha"])
+        XCTAssertEqual(writer.texts, ["gamma", "βeta\nline", "alpha"])
         XCTAssertEqual(controller.occurrences.map(\.state), [.used, .used, .used])
     }
 
@@ -1124,6 +1140,7 @@ final class StackSessionControllerTests: XCTestCase {
 
         let writer = StackTypedPasteboardWriter(changeCount: 20)
         let dispatcher = StackPasteDispatcher(results: [true])
+        let dispatched = expectation(description: "typed paste completed")
         let executor = StackSequentialPasteExecutor(
             permissionService: StackPastePermission(state: .granted),
             pasteboardWriter: writer,
@@ -1141,13 +1158,13 @@ final class StackSessionControllerTests: XCTestCase {
             },
             currentPasteboardChangeCount: { writer.changeCount },
             scheduleProduction: { $0() },
-            scheduleAutoFinish: { _ in },
+            scheduleAutoFinish: { _ in dispatched.fulfill() },
             finishPresentation: {}
         )
 
         XCTAssertEqual(controller.acceptNextPasteInput(pasteboardChangeCount: 20), .consumeAndDispatch)
         executor.executeReservedPaste()
-        await Task.yield()
+        await fulfillment(of: [dispatched], timeout: 2)
 
         XCTAssertEqual(writer.payloads, [payload])
         XCTAssertEqual(dispatcher.dispatchCount, 1)
@@ -1194,7 +1211,6 @@ final class StackSessionControllerTests: XCTestCase {
             finishPresentation: {}
         )
         executor.executeReservedPaste()
-        await Task.yield()
 
         XCTAssertEqual(controller.pasteFailure, .payloadUnavailable)
         XCTAssertEqual(controller.occurrences.first?.state, .unavailable)
@@ -1251,7 +1267,7 @@ final class StackSessionControllerTests: XCTestCase {
 
     private func makeIntentExecutor(
         controller: StackSessionController,
-        scheduler: QueuedStackIntentScheduler
+        scheduler: QueuedFinishScheduler
     ) -> PasteStackPanelIntentExecutor {
         PasteStackPanelIntentExecutor(
             occurrences: { controller.occurrences },
@@ -1306,7 +1322,7 @@ private final class StackTestHistoryStore: TextTestHistoryStoring {
 
     func markUsed(id: UUID, activityAt: Date) throws {}
     func delete(id: UUID) throws {}
-    func clearAll() throws {}
+    func clearAll() throws { entries.removeAll() }
 }
 
 private final class WeakBox<Object: AnyObject> {
@@ -1415,21 +1431,6 @@ private final class StackPasteDispatcher: TaggedPasteCommandDispatching {
 }
 
 private final class QueuedFinishScheduler {
-    private var actions: [() -> Void] = []
-
-    var pendingCount: Int { actions.count }
-
-    func schedule(_ action: @escaping () -> Void) {
-        actions.append(action)
-    }
-
-    func runNext() {
-        guard !actions.isEmpty else { return }
-        actions.removeFirst()()
-    }
-}
-
-private final class QueuedStackIntentScheduler {
     private var actions: [() -> Void] = []
 
     var pendingCount: Int { actions.count }

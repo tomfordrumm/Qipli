@@ -33,6 +33,19 @@ final class SettingsAccessibilityPresentationTests: XCTestCase {
 }
 
 final class ShortcutPreferencesTests: XCTestCase {
+    func testUnmappedKeyWithoutPrintableCharactersCanBeAssigned() throws {
+        let context = makePreferences()
+        defer { context.defaults.removePersistentDomain(forName: context.suiteName) }
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: 110
+        ))
+
+        try context.preferences.update(.history, binding: .from(event: event))
+        XCTAssertEqual(context.preferences.currentSnapshot.history.keyRepresentation, "Key 110")
+    }
+
     func testDefaultsMatchDocumentedQipliShortcuts() {
         let context = makePreferences()
         defer { context.defaults.removePersistentDomain(forName: context.suiteName) }
@@ -225,16 +238,6 @@ final class CustomShortcutInputTests: XCTestCase {
             stackPasteInterception: { .passThrough },
             shortcutSnapshot: snapshot
         ))
-    }
-
-    private func makeKeyEvent(keyCode: CGKeyCode, flags: CGEventFlags) throws -> CGEvent {
-        let event = try XCTUnwrap(CGEvent(
-            keyboardEventSource: CGEventSource(stateID: .combinedSessionState),
-            virtualKey: keyCode,
-            keyDown: true
-        ))
-        event.flags = flags
-        return event
     }
 }
 
@@ -431,7 +434,7 @@ final class SettingsWindowControllerTests: XCTestCase {
     }
 }
 
-private final class FakeLaunchAtLoginService: LaunchAtLoginServicing {
+final class FakeLaunchAtLoginService: LaunchAtLoginServicing {
     var status: LaunchAtLoginStatus
     var registerError: Error?
     var unregisterError: Error?
@@ -439,7 +442,7 @@ private final class FakeLaunchAtLoginService: LaunchAtLoginServicing {
     private(set) var unregisterCount = 0
     private(set) var openSettingsCount = 0
 
-    init(status: LaunchAtLoginStatus) {
+    init(status: LaunchAtLoginStatus = .notRegistered) {
         self.status = status
     }
 
@@ -469,15 +472,9 @@ private enum TestLaunchAtLoginError: LocalizedError {
 }
 
 @MainActor
-private final class FakeSettingsApplicationActivator: QipliApplicationActivating {
-    var isActive = true
+final class FakeSettingsApplicationActivator: QipliApplicationActivating {
     var onUserInitiatedActivation: (() -> Void)?
-    private(set) var activationCount = 0
     private(set) var userInitiatedActivationCount = 0
-
-    func requestActivation() {
-        activationCount += 1
-    }
 
     func requestUserInitiatedActivation() {
         userInitiatedActivationCount += 1

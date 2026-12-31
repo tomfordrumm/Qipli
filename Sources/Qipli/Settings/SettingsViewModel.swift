@@ -21,7 +21,6 @@ final class SettingsViewModel: ObservableObject {
     @Published private(set) var canCheckForUpdates: Bool
     @Published private(set) var automaticallyChecksForUpdates: Bool
     @Published private(set) var correctionSettings: LayoutCorrectionSettings
-    @Published private(set) var correctionSources: [CorrectionSourceDescriptor]
     @Published private(set) var correctionError: String?
 
     @Published private(set) var diagnosticsEnabled: Bool
@@ -63,10 +62,6 @@ final class SettingsViewModel: ObservableObject {
         canCheckForUpdates = resolvedSecureUpdater.snapshot.canCheckForUpdates
         automaticallyChecksForUpdates = resolvedSecureUpdater.snapshot.automaticallyChecksForUpdates
         correctionSettings = correctionPreferences?.settings ?? .defaults
-        correctionSources = correctionSourceCatalog?.sources ?? []
-        correctionSourceCatalog?.onChange = { [weak self, weak correctionSourceCatalog] in
-            self?.correctionSources = correctionSourceCatalog?.sources ?? []
-        }
 
         shortcutObservation = shortcutPreferences.$snapshot
             .removeDuplicates()

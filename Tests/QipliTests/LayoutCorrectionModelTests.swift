@@ -84,6 +84,25 @@ final class LayoutCorrectionModelTests: XCTestCase {
         XCTAssertEqual(CGEventTapAdapter.wordResetReason(keyCode: Int64(kVK_F5)), .nonTextKey)
     }
 
+    func testBackspaceAfterExpiryCountsOnlyTheNewWord() {
+        for readExpiredWord in [false, true] {
+            let ledger = CorrectionInputLedger()
+            let key = CorrectionPhysicalKey(keyCode: 0, level: 0)
+            func type(at time: UInt64) {
+                ledger.noteKeyDown(timestamp: time, sourceID: "A", targetPID: 42,
+                    expectedUTF16Units: 1, isSpace: false, isExternal: true, physicalKey: key)
+            }
+            type(at: 1)
+            let next = 1 + CorrectionInputLedger.wordLifetimeNanoseconds
+            if readExpiredWord { XCTAssertTrue(ledger.recentKeys(now: next).isEmpty) }
+            type(at: next)
+            type(at: next + 1)
+            XCTAssertTrue(ledger.deleteBackward(timestamp: next + 2, sourceID: "A", targetPID: 42))
+            XCTAssertEqual(ledger.recentKeys(now: next + 3), [key])
+            XCTAssertEqual(ledger.snapshot().wordUTF16Units, 1)
+        }
+    }
+
     func testBackspaceRemovesOneTypedUnitAndKeepsTheWord() {
         let ledger = CorrectionInputLedger()
         let keys = (0..<3).map { CorrectionPhysicalKey(keyCode: UInt16($0), level: 0) }
@@ -126,7 +145,7 @@ final class LayoutCorrectionModelTests: XCTestCase {
         let adapter = CGEventTapAdapter()
         adapter.diagnostics = logger
         adapter.installCorrectionSettings(enabled: true, trigger: .leftOption)
-        adapter.updateCorrectionContext(source: source("A", [(0, 0, "a"), (1, 0, "s")]), targetPID: 42, sourceID: "A", enabled: true)
+        adapter.updateCorrectionContext(source: source("A", [(0, 0, "a"), (1, 0, "s")]), targetPID: 42, sourceID: "A")
         func send(_ type: CGEventType, _ key: Int, _ flags: CGEventFlags = []) throws {
             let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: type != .keyUp))
             event.type = type; event.flags = flags
@@ -137,6 +156,12 @@ final class LayoutCorrectionModelTests: XCTestCase {
         let a = CorrectionPhysicalKey(keyCode: 0, level: 0), s = CorrectionPhysicalKey(keyCode: 1, level: 0)
         try XCTSkipIf(IsSecureEventInputEnabled(), "Secure Input suppresses the observed stream")
 
+        try press(0)
+        XCTAssertEqual(adapter.correctionLedger.recentKeys(), [a])
+        adapter.installCorrectionSettings(enabled: false, trigger: .leftOption)
+        try press(1)
+        XCTAssertTrue(adapter.correctionLedger.recentKeys().isEmpty)
+        adapter.installCorrectionSettings(enabled: true, trigger: .leftOption)
         try press(0); try press(1); try press(1); try press(kVK_Delete)
         XCTAssertEqual(adapter.correctionLedger.recentKeys(), [a, s])
         try press(kVK_ForwardDelete)
@@ -167,7 +192,7 @@ final class LayoutCorrectionModelTests: XCTestCase {
             let adapter = CGEventTapAdapter()
             adapter.installCorrectionSettings(enabled: true, trigger: .leftOption)
             adapter.updateCorrectionContext(source: source("A", [(0, 0, "a"), (1, 0, "s"), (49, 0, " ")]),
-                targetPID: 42, sourceID: "A", enabled: true)
+                targetPID: 42, sourceID: "A")
             func send(_ type: CGEventType, _ key: Int, _ flags: CGEventFlags = []) throws {
                 let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: type != .keyUp))
                 event.type = type; event.flags = flags
@@ -288,8 +313,6 @@ final class LayoutCorrectionModelTests: XCTestCase {
         let alternate = classifier.metadata(keyCode: 9, flags: .maskAlternate)
         XCTAssertNil(alternate.units)
         XCTAssertTrue(alternate.uncertain)
-        let rightOption = classifier.metadata(keyCode: 9, flags: .maskAlternate)
-        XCTAssertEqual(alternate.uncertain, rightOption.uncertain)
         let optionArrow = classifier.metadata(keyCode: Int64(kVK_LeftArrow), flags: .maskAlternate)
         XCTAssertNil(optionArrow.units)
         XCTAssertFalse(optionArrow.uncertain)

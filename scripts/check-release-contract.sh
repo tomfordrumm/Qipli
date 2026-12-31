@@ -37,23 +37,10 @@ dmg_layout="$repository_root/release-assets/dmg/configure-window.applescript"
 [[ -s "$dmg_background" ]] || fail "missing DMG background"
 [[ -s "$dmg_layout" ]] || fail "missing DMG Finder layout"
 
-dmg_background_width=$(/usr/bin/sips -g pixelWidth "$dmg_background" \
-    | /usr/bin/awk '/pixelWidth:/ { print $2 }')
-dmg_background_height=$(/usr/bin/sips -g pixelHeight "$dmg_background" \
-    | /usr/bin/awk '/pixelHeight:/ { print $2 }')
-dmg_background_dpi=$(/usr/bin/sips -g dpiWidth "$dmg_background" \
-    | /usr/bin/awk '/dpiWidth:/ { print $2 }')
-[[ "$dmg_background_width" == "1320" && "$dmg_background_height" == "840" ]] \
-    || fail "DMG background must be 1320x840 pixels"
-[[ "$dmg_background_dpi" == "144.000" ]] \
-    || fail "DMG background must use 144 dpi Retina metadata"
+source "$script_dir/lib/packaging.sh"
+verify_dmg_background "$dmg_background"
 
-grep -Eq '^  push:$' "$workflow" || fail "release workflow must have a push trigger"
-grep -Fq "      - 'v*.*.*'" "$workflow" || fail "release workflow must be limited to version tags"
-grep -Eq '^  workflow_dispatch:$' "$workflow" || fail "release workflow must support reviewed recovery runs"
-grep -Eq '^  contents: write$' "$workflow" || fail "release workflow must declare contents write"
-grep -Eq '^    environment: release$' "$workflow" || fail "release job must use the protected release environment"
-grep -Eq '^    runs-on: macos-26$' "$workflow" || fail "release workflow must use macos-26"
+/usr/bin/ruby "$script_dir/lib/check-workflow.rb" release "$workflow"
 grep -Fq 'scripts/check-release-admission.sh' "$workflow" || fail "release admission check is missing"
 grep -Fq 'scripts/package-hosted-release.sh' "$workflow" || fail "hosted signing boundary is missing"
 grep -Fq 'scripts/publish-github-release.sh' "$workflow" || fail "draft verification and publication boundary is missing"
@@ -61,28 +48,6 @@ grep -Fq 'scripts/generate-sparkle-appcast.sh' "$workflow" || fail "signed appca
 grep -Fq 'scripts/stage-sparkle-pages.sh' "$workflow" || fail "verified Pages staging is missing"
 grep -Fq 'scripts/validate-sparkle-release-key.sh' "$workflow" || fail "Sparkle key preflight is missing"
 grep -Fq 'scripts/verify-runtime-linking.sh' "$workflow" || fail "unsigned release gate must verify runtime linking"
-grep -Fq 'actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9' "$workflow" \
-    || fail "pinned Pages upload action is missing"
-grep -Fq 'actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128' "$workflow" \
-    || fail "pinned Pages deployment action is missing"
-
-if grep -Eq 'pull_request|pull_request_target|branches:' "$workflow"; then
-    fail "release workflow must not run for pull requests or branch pushes"
-fi
-
-action_references=$(sed -nE 's/^[[:space:]]*uses:[[:space:]]*([^[:space:]#]+).*/\1/p' "$workflow")
-while IFS= read -r action_reference; do
-    case "$action_reference" in
-        actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1|\
-        actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9|\
-        actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128)
-            ;;
-        *)
-            fail "unapproved or unpinned release action: $action_reference"
-            ;;
-    esac
-done <<< "$action_references"
-
 grep -Fq 'trap cleanup EXIT INT TERM' "$hosted_packager" \
     || fail "hosted credential cleanup trap is missing"
 grep -Fq '/usr/bin/security delete-keychain' "$hosted_packager" \

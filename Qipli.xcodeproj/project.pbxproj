@@ -57,6 +57,8 @@
 		A00100000000000000000050 /* HistoryRichTextAssetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000050 /* HistoryRichTextAssetStore.swift */; };
 		A00100000000000000000051 /* FinderCut.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000051 /* FinderCut.swift */; };
 		A00100000000000000000052 /* FinderCutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000052 /* FinderCutTests.swift */; };
+		A001000000000000000000B4 /* LocalDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A002000000000000000000B4 /* LocalDiagnosticsTests.swift */; };
+		A001000000000000000000B3 /* RecentHistoryMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A002000000000000000000B3 /* RecentHistoryMenuTests.swift */; };
 		A00100000000000000000090 /* PasteStackPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000090 /* PasteStackPresentation.swift */; };
 		A00100000000000000000091 /* FinderCutPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000091 /* FinderCutPanelView.swift */; };
 		A00100000000000000000092 /* LayoutCorrectionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00200000000000000000092 /* LayoutCorrectionModels.swift */; };
@@ -142,6 +144,8 @@
 		A00200000000000000000050 /* HistoryRichTextAssetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryRichTextAssetStore.swift; sourceTree = "<group>"; };
 		A00200000000000000000051 /* FinderCut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderCut.swift; sourceTree = "<group>"; };
 		A00200000000000000000052 /* FinderCutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderCutTests.swift; sourceTree = "<group>"; };
+		A002000000000000000000B4 /* LocalDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDiagnosticsTests.swift; sourceTree = "<group>"; };
+		A002000000000000000000B3 /* RecentHistoryMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentHistoryMenuTests.swift; sourceTree = "<group>"; };
 		A00200000000000000000090 /* PasteStackPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteStackPresentation.swift; sourceTree = "<group>"; };
 		A00200000000000000000091 /* FinderCutPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderCutPanelView.swift; sourceTree = "<group>"; };
 		A00200000000000000000092 /* LayoutCorrectionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutCorrectionModels.swift; sourceTree = "<group>"; };
@@ -274,6 +278,8 @@
 				A00200000000000000000043 /* HistoryTestSupport.swift */,
 				A00200000000000000000048 /* TopNotchHistoryShelfTests.swift */,
 				A00200000000000000000052 /* FinderCutTests.swift */,
+				A002000000000000000000B4 /* LocalDiagnosticsTests.swift */,
+				A002000000000000000000B3 /* RecentHistoryMenuTests.swift */,
 				A0020000000000000000009A /* LayoutCorrectionAXAdmissionTests.swift */,
 				A0020000000000000000009B /* LayoutCorrectionCoordinatorTests.swift */,
 				A0020000000000000000009C /* LayoutCorrectionModelTests.swift */,
@@ -536,6 +542,8 @@
 				A00100000000000000000043 /* HistoryTestSupport.swift in Sources */,
 				A00100000000000000000048 /* TopNotchHistoryShelfTests.swift in Sources */,
 				A00100000000000000000052 /* FinderCutTests.swift in Sources */,
+				A001000000000000000000B4 /* LocalDiagnosticsTests.swift in Sources */,
+				A001000000000000000000B3 /* RecentHistoryMenuTests.swift in Sources */,
 				A0010000000000000000009A /* LayoutCorrectionAXAdmissionTests.swift in Sources */,
 				A0010000000000000000009B /* LayoutCorrectionCoordinatorTests.swift in Sources */,
 				A0010000000000000000009C /* LayoutCorrectionModelTests.swift in Sources */,

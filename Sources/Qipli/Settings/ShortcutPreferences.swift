@@ -208,11 +208,7 @@ enum ShortcutValidator {
     }
 }
 
-protocol ShortcutSnapshotProviding: AnyObject {
-    var currentSnapshot: ShortcutSnapshot { get }
-}
-
-final class ShortcutPreferences: ObservableObject, ShortcutSnapshotProviding {
+final class ShortcutPreferences: ObservableObject {
     @Published private(set) var snapshot: ShortcutSnapshot
     @Published private(set) var recoveredDefaults: Bool
 
@@ -329,7 +325,7 @@ private enum ShortcutKeyRepresentation {
             let value = charactersIgnoringModifiers?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .uppercased() ?? ""
-            return value.isEmpty ? "Key (keyCode)" : value
+            return value.isEmpty ? "Key \(keyCode)" : value
         }
     }
 }

@@ -33,10 +33,6 @@ final class SparkleSecureUpdater: SecureUpdaterServicing {
         )
     }
 
-    init(controller: SPUStandardUpdaterController) {
-        self.controller = controller
-    }
-
     var snapshot: SecureUpdaterSnapshot {
         SecureUpdaterSnapshot(
             canCheckForUpdates: started && controller.updater.canCheckForUpdates,
