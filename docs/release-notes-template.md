@@ -35,11 +35,12 @@ Source code and license: https://github.com/tomfordrumm/Qipli
 
 ## Changes
 
-- Keyboard layout correction now switches the layout even if you keep typing, click, or press Shift right after the text is corrected. Previously the text could change while the layout stayed the same, most often in Chrome and Slack. The switch is also faster when an app reports the caret one position away from where Qipli expects it.
-- Backspace no longer makes Qipli forget the word you are typing. Remove a typo or a trailing space and correct the rest of the word as usual.
-- The left Option trigger works when you press it before fully releasing the last letter, which is common in fast typing.
-- The first word typed after opening Raycast or another panel with Option-Space can now be corrected.
-- Layout correction is turned off in terminal apps such as Terminal, iTerm2, Ghostty and Warp, where it could type stray characters into the command line instead of replacing the word. Qipli now shows a message and leaves the command line alone. Terminals embedded in code editors are not detected.
-- Opt-in local correction diagnostics now also record why an Option press did not trigger a correction (the kind of event only). Diagnostics remain off by default and local-only, and never record clipboard content, keys, or text.
+- Drag cards to reorder Paste Stack before the first paste. The arrow buttons and VoiceOver actions follow the direction of the panel on each screen edge.
+- Clear All now accounts for copies still being read or saved, so older items stay cleared. Rapid copies are less likely to appear twice.
+- History keeps older favorites accessible when a full page expires. Removing a favorite that is already past the 30-day limit hides it immediately.
+- History refreshes file details after a paste attempt. Damaged entries can no longer silently paste only part of a mixed image and file selection or use another entry’s formatted text.
+- After a Finder move, a new copy or the end of the brief confirmation restores ordinary Command-V. Cutting text in another app while Paste Stack is active no longer triggers a Finder warning.
+- Layout correction picks up shortcut changes immediately and handles Backspace after a typing pause. When an editor reports the selected range, Qipli checks that it has stayed in place before replacing the text.
+- Fixed keyboard handling in History so a shortcut handled by the panel does not also reach the focused control.
 
-Existing History, favorites, shortcuts, and preferences are retained. This release does not change the database schema or permission requirements.
+Existing History, favorites, shortcuts, and preferences are retained. The database schema and permission requirements are unchanged. Layout correction remains disabled in standalone terminal apps. Qipli cannot identify terminals embedded in code editors.
