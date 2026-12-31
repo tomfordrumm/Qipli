@@ -182,11 +182,9 @@ struct CorrectionInputMetadata: Equatable, Sendable {
     let timestamp: UInt64
     let sourceID: String
     let targetPID: pid_t
-    let keyDownCount: UInt32
     let totalUTF16Units: UInt32
     let wordUTF16Units: UInt32
     let trailingSpaces: UInt8
-    let leftOptionDown: Bool
 }
 
 /// Bounded sensitive physical-key buffer. Never persist or log keys or reconstructed text.
@@ -195,11 +193,9 @@ final class CorrectionInputLedger: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64 = 0
     private var inputGeneration: UInt64 = 0
-    private var keyDownCount: UInt32 = 0
     private var totalUTF16Units: UInt32 = 0
     private var wordUTF16Units: UInt32 = 0
     private var trailingSpaces: UInt8 = 0
-    private var leftOptionDown = false
     private var lastTimestamp: UInt64 = 0
     private var blocked = false
     private var capturedSourceID: String?
@@ -227,9 +223,14 @@ final class CorrectionInputLedger: @unchecked Sendable {
 
     func recentKeys(now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> [CorrectionPhysicalKey] {
         lock.lock(); defer { lock.unlock() }
-        guard !blocked, !compositionUncertain, now >= lastTimestamp,
-              now - lastTimestamp < Self.wordLifetimeNanoseconds else { keys.removeAll(); return [] }
+        expireWordIfNeeded(now: now)
+        guard !blocked, !compositionUncertain, now >= lastTimestamp else { return [] }
         return keys
+    }
+
+    private func expireWordIfNeeded(now: UInt64) {
+        guard !blocked, now >= lastTimestamp, now - lastTimestamp >= Self.wordLifetimeNanoseconds else { return }
+        clearWordMetadata(preserveCompositionUncertain: true)
     }
 
     private func scheduleKeyExpiry(after delay: Double = 30) {
@@ -240,9 +241,11 @@ final class CorrectionInputLedger: @unchecked Sendable {
             self.lock.lock(); defer { self.lock.unlock() }
             self.keyExpiryScheduled = false
             let now = DispatchTime.now().uptimeNanoseconds
-            if now >= self.lastTimestamp, now - self.lastTimestamp >= Self.wordLifetimeNanoseconds {
-                self.keys.removeAll()
-            } else if !self.keys.isEmpty { self.scheduleKeyExpiry(after: Double(Self.wordLifetimeNanoseconds - min(Self.wordLifetimeNanoseconds, now &- self.lastTimestamp)) / 1_000_000_000) }
+            self.expireWordIfNeeded(now: now)
+            let elapsed = now >= self.lastTimestamp ? now - self.lastTimestamp : 0
+            if !self.keys.isEmpty, elapsed < Self.wordLifetimeNanoseconds {
+                self.scheduleKeyExpiry(after: Double(Self.wordLifetimeNanoseconds - elapsed) / 1_000_000_000)
+            }
         }
     }
 
@@ -255,11 +258,6 @@ final class CorrectionInputLedger: @unchecked Sendable {
             clearWordMetadata(preserveCompositionUncertain: true)
         }
         activeSourceID = sourceID
-    }
-
-    func beginInputGeneration() -> UInt64 {
-        lock.lock(); defer { lock.unlock() }
-        return inputGeneration
     }
 
     /// Invalidates in-flight work when physical modifiers change without erasing
@@ -277,8 +275,7 @@ final class CorrectionInputLedger: @unchecked Sendable {
         guard isExternal else { return }
         generation &+= 1
         inputGeneration &+= 1
-        keyDownCount &+= 1
-        if timestamp >= lastTimestamp, timestamp - lastTimestamp >= Self.wordLifetimeNanoseconds { keys.removeAll() }
+        expireWordIfNeeded(now: timestamp)
         lastTimestamp = timestamp
         // A plain Space completes/cancels the uncertain composition. Discard its
         // output and admit only the next word, never the potentially composed one.
@@ -305,7 +302,7 @@ final class CorrectionInputLedger: @unchecked Sendable {
             if trailingSpaces > 0 { wordUTF16Units = 0; keys.removeAll() }
             wordUTF16Units &+= UInt32(expectedUTF16Units)
             trailingSpaces = 0
-            if let physicalKey, !blocked {
+            if let physicalKey, !blocked, !compositionUncertain {
                 if keys.isEmpty { lastWordReset = nil } // a new word supersedes an older loss
                 if keys.count < 256 { keys.append(physicalKey); scheduleKeyExpiry() }
                 else { noteWordLoss(.wordLimit); keys.removeAll(); blocked = true }
@@ -352,18 +349,13 @@ final class CorrectionInputLedger: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return compositionUncertain
     }
 
-    func setLeftOption(_ down: Bool) {
-        lock.lock(); defer { lock.unlock() }
-        leftOptionDown = down
-    }
-
     func snapshot() -> CorrectionInputMetadata {
         lock.lock(); defer { lock.unlock() }
         return CorrectionInputMetadata(generation: generation, inputGeneration: inputGeneration, timestamp: lastTimestamp,
             sourceID: capturedSourceID ?? activeSourceID, targetPID: capturedPID,
-            keyDownCount: keyDownCount, totalUTF16Units: totalUTF16Units,
+            totalUTF16Units: totalUTF16Units,
             wordUTF16Units: wordUTF16Units,
-            trailingSpaces: trailingSpaces, leftOptionDown: leftOptionDown)
+            trailingSpaces: trailingSpaces)
     }
 
     func isBlocked() -> Bool { lock.lock(); defer { lock.unlock() }; return blocked }
@@ -376,7 +368,7 @@ final class CorrectionInputLedger: @unchecked Sendable {
 
     private func clearWordMetadata(preserveCompositionUncertain: Bool) {
         keys.removeAll()
-        keyDownCount = 0; totalUTF16Units = 0; wordUTF16Units = 0; trailingSpaces = 0; blocked = false
+        totalUTF16Units = 0; wordUTF16Units = 0; trailingSpaces = 0; blocked = false
         capturedSourceID = nil; capturedPID = 0
         if !preserveCompositionUncertain { compositionUncertain = false }
     }

@@ -14,29 +14,7 @@ extension HistoryViewModel {
 extension HistoryViewModel {
     @discardableResult
     func recordExternalText(_ text: String) async -> HistoryEntry? {
-        await recordExternalCapture(.text(text))
-    }
-    @discardableResult
-    func recordExternalRichText(
-        _ text: String,
-        items: [HistoryRichTextCaptureItem]
-    ) async -> HistoryEntry? {
-        await recordExternalCapture(.richText(text: text, items: items))
-    }
-    @discardableResult
-    func recordExternalImage(_ items: [ManagedImageCaptureItem]) async -> HistoryEntry? {
-        await recordExternalCapture(.images(items))
-    }
-    @discardableResult
-    func recordExternalReference(_ items: [HistoryReferenceCaptureItem]) async -> HistoryEntry? {
-        await recordExternalCapture(.references(items))
-    }
-    @discardableResult
-    func recordExternalMixed(
-        imageItems: [ManagedImageCaptureItem],
-        referenceItems: [HistoryReferenceCaptureItem]
-    ) async -> HistoryEntry? {
-        await recordExternalCapture(.mixed(images: imageItems, references: referenceItems))
+        await recordExternalCaptureResult(.text(text))?.entry
     }
 }
 
@@ -94,25 +72,6 @@ extension StackCollectionCaptureCoordinator {
         stackCaptureContext: StackCaptureContext?
     ) {
         enqueue(.images(items), observedChangeCount: observedChangeCount, stackCaptureContext: stackCaptureContext)
-    }
-    func enqueueExternalReference(
-        _ items: [HistoryReferenceCaptureItem],
-        observedChangeCount: Int,
-        stackCaptureContext: StackCaptureContext?
-    ) {
-        enqueue(.references(items), observedChangeCount: observedChangeCount, stackCaptureContext: stackCaptureContext)
-    }
-    func enqueueExternalMixed(
-        imageItems: [ManagedImageCaptureItem],
-        referenceItems: [HistoryReferenceCaptureItem],
-        observedChangeCount: Int,
-        stackCaptureContext: StackCaptureContext?
-    ) {
-        enqueue(
-            .mixed(images: imageItems, references: referenceItems),
-            observedChangeCount: observedChangeCount,
-            stackCaptureContext: stackCaptureContext
-        )
     }
 }
 
@@ -192,26 +151,30 @@ extension TextTestHistoryStoring {
 
     private func testPage(since cutoff: Date, after cursor: HistoryPageCursor?, limit: Int, query: String?) throws -> HistoryPage {
         let entries = try fetchCurrent(since: cutoff).filter { $0.isTypedEntry || HistoryTextPolicy.shouldCapture($0.text) }
-        let ranked = entries.compactMap { entry -> (HistoryEntry, HistorySearchRank?)? in
-            guard let query, !query.isEmpty else { return (entry, nil) }
-            guard let rank = HistorySearchRank.classify(entry: entry, query: query) else { return nil }
-            return (entry, rank)
-        }.sorted {
-            if $0.1 != $1.1 { return ($0.1?.rawValue ?? 0) < ($1.1?.rawValue ?? 0) }
-            if $0.0.activityAt != $1.0.activityAt { return $0.0.activityAt > $1.0.activityAt }
-            return $0.0.id.uuidString > $1.0.id.uuidString
-        }.filter { entry, rank in
-            guard let cursor else { return true }
-            if rank != cursor.searchRank { return (rank?.rawValue ?? 0) > (cursor.searchRank?.rawValue ?? 0) }
-            return entry.activityAt < cursor.activityAt || (entry.activityAt == cursor.activityAt && entry.id.uuidString < cursor.id.uuidString)
-        }
-        let descriptors = ranked.prefix(limit).map { entry, rank in
-            HistoryDisplayMetadata(entry: entry).descriptor(id: entry.id, activityAt: entry.activityAt, rank: rank)
-        }
-        return HistoryPage(descriptors: descriptors, nextCursor: descriptors.last.map {
-            HistoryPageCursor(activityAt: $0.activityAt, id: $0.id, searchRank: $0.searchRank)
-        }, hasMore: ranked.count > limit)
+        return makeTestPage(entries: entries, after: cursor, limit: limit, query: query)
     }
+}
+
+func makeTestPage(entries: [HistoryEntry], after cursor: HistoryPageCursor?, limit: Int, query: String?) -> HistoryPage {
+    let ranked = entries.compactMap { entry -> (HistoryEntry, HistorySearchRank?)? in
+        guard let query, !query.isEmpty else { return (entry, nil) }
+        guard let rank = HistorySearchRank.classify(entry: entry, query: query) else { return nil }
+        return (entry, rank)
+    }.sorted {
+        if $0.1 != $1.1 { return ($0.1?.rawValue ?? 0) < ($1.1?.rawValue ?? 0) }
+        if $0.0.activityAt != $1.0.activityAt { return $0.0.activityAt > $1.0.activityAt }
+        return $0.0.id.uuidString > $1.0.id.uuidString
+    }.filter { entry, rank in
+        guard let cursor else { return true }
+        if rank != cursor.searchRank { return (rank?.rawValue ?? 0) > (cursor.searchRank?.rawValue ?? 0) }
+        return entry.activityAt < cursor.activityAt || (entry.activityAt == cursor.activityAt && entry.id.uuidString < cursor.id.uuidString)
+    }
+    let descriptors = ranked.prefix(limit).map { entry, rank in
+        HistoryDisplayMetadata(entry: entry).descriptor(id: entry.id, activityAt: entry.activityAt, rank: rank)
+    }
+    return HistoryPage(descriptors: descriptors, nextCursor: descriptors.last.map {
+        HistoryPageCursor(activityAt: $0.activityAt, id: $0.id, searchRank: $0.searchRank)
+    }, hasMore: ranked.count > limit)
 }
 
 @MainActor

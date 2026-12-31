@@ -453,6 +453,36 @@ final class HistoryStoreTests: XCTestCase {
         store.close()
     }
 
+    func testForeignRichManifestCannotPasteOrDeleteAssetsOfAnotherEntry() throws {
+        let store = try makeStore()
+        func capture(_ text: String) throws -> UUID {
+            try store.createRichText(text: text, items: [
+                HistoryRichTextCaptureItem(order: 0, representations: [
+                    HistoryRichTextCaptureRepresentation(
+                        typeIdentifier: "public.rtf", data: Data("{\\rtf1 \(text)}".utf8)
+                    )
+                ])
+            ], activityAt: .now).entry.id
+        }
+        let owner = try capture("owner")
+        let damaged = try capture("damaged")
+        let original = try XCTUnwrap(try store.pastePayload(id: owner))
+        store.close()
+
+        try sqliteExecute(database: directory.appendingPathComponent("History.sqlite"), sql: """
+            UPDATE ZHISTORYENTRY SET ZRICHTEXTMANIFEST =
+                (SELECT ZRICHTEXTMANIFEST FROM ZHISTORYENTRY WHERE ZTEXT = 'owner')
+            WHERE ZTEXT = 'damaged';
+            """)
+        let reopened = try makeStore()
+        defer { reopened.close() }
+        XCTAssertThrowsError(try reopened.pastePayload(id: damaged)) { error in
+            XCTAssertEqual(error as? HistoryRichTextStoreError, .corruptAsset)
+        }
+        try reopened.delete(id: damaged)
+        XCTAssertEqual(try reopened.pastePayload(id: owner), original)
+    }
+
     func testMixedImageAndReferenceRemainOneOccurrenceAndOnePasteboardItem() throws {
         let clock = MutableClock(now: Date(timeIntervalSinceReferenceDate: 8_325_000))
         let store = try makeStore()
@@ -516,18 +546,7 @@ final class HistoryStoreTests: XCTestCase {
         let service = HistoryService(store: store, clock: clock)
         let exactURL = "https://example.com/a%2Fb?q=one%20two"
         let entry = try XCTUnwrap(service.capture(referenceItems: [
-            HistoryReferenceCaptureItem(
-                order: 0,
-                kind: .url,
-                typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                urlString: exactURL,
-                metadata: HistoryReferenceMetadata(
-                    displayName: "example.com",
-                    typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                    domain: "example.com",
-                    searchText: exactURL
-                )
-            )
+            makeURLReferenceItem(url: exactURL, domain: "example.com")
         ]))
 
         XCTAssertEqual(entry.displayText, exactURL)
@@ -535,18 +554,7 @@ final class HistoryStoreTests: XCTestCase {
 
         let secondURL = "https://example.com/another-page?item=two"
         let secondEntry = try XCTUnwrap(service.capture(referenceItems: [
-            HistoryReferenceCaptureItem(
-                order: 0,
-                kind: .url,
-                typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                urlString: secondURL,
-                metadata: HistoryReferenceMetadata(
-                    displayName: "example.com",
-                    typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                    domain: "example.com",
-                    searchText: secondURL
-                )
-            )
+            makeURLReferenceItem(url: secondURL, domain: "example.com")
         ]))
         XCTAssertEqual(secondEntry.displayText, secondURL)
         XCTAssertNotEqual(entry.displayText, secondEntry.displayText)
@@ -570,18 +578,7 @@ final class HistoryStoreTests: XCTestCase {
         let store = try makeStore()
         let service = HistoryService(store: store, clock: clock)
         let url = try XCTUnwrap(service.capture(referenceItems: [
-            HistoryReferenceCaptureItem(
-                order: 0,
-                kind: .url,
-                typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                urlString: "http://localhost:8080/older",
-                metadata: HistoryReferenceMetadata(
-                    displayName: "localhost",
-                    typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                    domain: "localhost",
-                    searchText: "http://localhost:8080/older"
-                )
-            )
+            makeURLReferenceItem(url: "http://localhost:8080/older", domain: "localhost")
         ]))
 
         for index in 0..<501 {
@@ -672,7 +669,8 @@ final class HistoryStoreTests: XCTestCase {
         store.close()
     }
 
-    func testMovedReferenceRefreshesStaleBookmarkWithoutDuplicateOccurrence() throws {
+    @MainActor
+    func testMovedReferenceRefreshesStaleBookmarkWithoutDuplicateOccurrence() async throws {
         let store = try makeStore()
         let service = HistoryService(store: store)
         let originalURL = directory.appendingPathComponent("original.txt")
@@ -681,6 +679,8 @@ final class HistoryStoreTests: XCTestCase {
         let entry = try XCTUnwrap(service.capture(referenceItems: [
             makeReferenceItem(url: originalURL, kind: .fileReference, order: 0)
         ]))
+        let history = HistoryViewModel(service: service)
+        await history.reload()
         try FileManager.default.moveItem(at: originalURL, to: movedURL)
 
         let payload = try XCTUnwrap(service.pastePayload(id: entry.id))
@@ -690,10 +690,14 @@ final class HistoryStoreTests: XCTestCase {
         )
         XCTAssertEqual(try store.fetchCurrent(since: .distantPast).map(\.id), [entry.id])
         XCTAssertEqual(try store.fetchEntry(id: entry.id)?.referenceMetadata.first?.displayName, "renamed.txt")
+        await history.markUsedAfterSuccessfulPaste(id: entry.id)
+        history.prepareForPresentation()
+        XCTAssertEqual(history.visibleDescriptors.first?.referenceMetadata.first?.displayName, "renamed.txt")
         store.close()
     }
 
-    func testUnavailableReferenceRemainsVisibleAndHistoryDeletionDoesNotDeleteSource() throws {
+    @MainActor
+    func testUnavailableReferenceRemainsVisibleAndHistoryDeletionDoesNotDeleteSource() async throws {
         let store = try makeStore()
         let service = HistoryService(store: store)
         let sourceURL = directory.appendingPathComponent("keep.txt")
@@ -702,12 +706,16 @@ final class HistoryStoreTests: XCTestCase {
         let entry = try XCTUnwrap(service.capture(referenceItems: [
             makeReferenceItem(url: sourceURL, kind: .fileReference, order: 0)
         ]))
+        let history = HistoryViewModel(service: service)
+        await history.reload()
         try FileManager.default.removeItem(at: sourceURL)
 
         XCTAssertThrowsError(try service.pastePayload(id: entry.id)) { error in
             XCTAssertEqual(error as? HistoryStoreError, .referenceUnavailable)
         }
         XCTAssertEqual(try store.fetchEntry(id: entry.id)?.referenceMetadata.first?.availability, .unavailable)
+        await history.refreshReferenceMetadata(id: entry.id)
+        XCTAssertEqual(history.visibleDescriptors.first?.referenceMetadata.first?.availability, .unavailable)
         try service.delete(id: entry.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: sourceURL.path))
 
@@ -1032,6 +1040,60 @@ final class HistoryStoreTests: XCTestCase {
         upgradedDomainStore.close()
     }
 
+    func testMixedPasteRejectsCorruptReferenceAndExpiryRemovesCorruptImageAssets() throws {
+        let database = directory.appendingPathComponent("History.sqlite")
+        let store = try makeStore()
+        let entry = try store.createImageAndReference(
+            imageItems: [ManagedImageCaptureItem(order: 0, representations: [
+                ManagedImageCaptureRepresentation(typeIdentifier: "public.png", data: try makePNGData())
+            ])],
+            referenceItems: [makeURLReferenceItem(url: "https://example.com", domain: "example.com")],
+            activityAt: .now
+        )
+        let asset = directory.appendingPathComponent("ManagedImages/images/\(entry.id.uuidString)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: asset.path))
+        XCTAssertEqual(try store.pastePayload(id: entry.id)?.items.first?.representations.count, 2)
+        store.close()
+
+        try sqliteExecute(database: database, sql: "UPDATE ZHISTORYENTRY SET ZREFERENCEMANIFEST = '{corrupt';")
+        let mixedStore = try makeStore()
+        XCTAssertThrowsError(try mixedStore.pastePayload(id: entry.id)) { error in
+            XCTAssertEqual(error as? HistoryStoreError, .referenceUnavailable)
+        }
+        mixedStore.close()
+
+        try sqliteExecute(database: database, sql: "UPDATE ZHISTORYENTRY SET ZMANAGEDIMAGEMANIFEST = '{corrupt';")
+        let expiredStore = try makeStore()
+        defer { expiredStore.close() }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: asset.path))
+        XCTAssertTrue(try expiredStore.fetchCurrent(since: .distantFuture).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: asset.path))
+    }
+
+    func testFailedSaveDoesNotLeakInsertionIntoNextCapture() throws {
+        let store = try makeStore()
+        let rejectedText = UUID().uuidString
+        let observer = NotificationCenter.default.addObserver(
+            forName: .NSManagedObjectContextWillSave, object: nil, queue: nil
+        ) { notification in
+            guard let context = notification.object as? NSManagedObjectContext else { return }
+            for object in context.insertedObjects where object.entity.name == "HistoryEntry"
+                && object.value(forKey: "text") as? String == rejectedText {
+                object.setValue(nil, forKey: "capturedAt")
+            }
+        }
+        XCTAssertThrowsError(try store.create(text: rejectedText, activityAt: .now)) { error in
+            XCTAssertEqual((error as NSError).code, NSValidationMissingMandatoryPropertyError)
+        }
+        NotificationCenter.default.removeObserver(observer)
+        let accepted = try store.create(text: "accepted fixture", activityAt: .now)
+        store.close()
+
+        let reopened = try makeStore()
+        defer { reopened.close() }
+        XCTAssertEqual(try reopened.fetchCurrent(since: .distantPast), [accepted])
+    }
+
     func testFailedLegacyMigrationPreservesRecoverableStore() throws {
         let storeURL = directory.appendingPathComponent("History.sqlite")
         let managedRoot = directory.appendingPathComponent("ManagedImages", isDirectory: true)
@@ -1044,6 +1106,9 @@ final class HistoryStoreTests: XCTestCase {
             activityAt: activityAt
         )
         let imageStore = try ManagedImageAssetStore(rootURL: managedRoot)
+        let richTextStore = try HistoryRichTextAssetStore(
+            rootURL: directory.appendingPathComponent("RichText", isDirectory: true)
+        )
         let originalStore = try Data(contentsOf: storeURL)
 
         try setPermissions(0o444, at: storeURL)
@@ -1053,7 +1118,12 @@ final class HistoryStoreTests: XCTestCase {
             try? setPermissions(0o644, at: storeURL)
         }
 
-        XCTAssertThrowsError(try CoreDataHistoryStore(storeURL: storeURL, imageStore: imageStore))
+        XCTAssertThrowsError(try CoreDataHistoryStore(
+            storeURL: storeURL, imageStore: imageStore, richTextStore: richTextStore
+        )) { error in
+            XCTAssertEqual((error as NSError).domain, NSCocoaErrorDomain)
+            XCTAssertEqual((error as NSError).code, NSMigrationError)
+        }
         XCTAssertEqual(try Data(contentsOf: storeURL), originalStore)
 
         try setPermissions(0o755, at: directory)
@@ -1448,21 +1518,6 @@ final class HistoryStoreTests: XCTestCase {
         )
     }
 
-    private func makeURLReferenceItem(url: String, domain: String) -> HistoryReferenceCaptureItem {
-        HistoryReferenceCaptureItem(
-            order: 0,
-            kind: .url,
-            typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-            urlString: url,
-            metadata: HistoryReferenceMetadata(
-                displayName: domain,
-                typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                domain: domain,
-                searchText: url
-            )
-        )
-    }
-
     private func makeImageData(
         width: Int,
         height: Int,
@@ -1484,11 +1539,11 @@ final class HistoryStoreTests: XCTestCase {
         return try XCTUnwrap(bitmap.representation(using: format, properties: [:]))
     }
 
-    private func sqliteOutput(database: URL, sql: String) throws -> String {
+    private func sqliteOutput(database: URL, sql: String, mode: String = "-readonly") throws -> String {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = ["-readonly", database.path, sql]
+        process.arguments = [mode, database.path, sql]
         process.standardOutput = output
         process.standardError = output
         try process.run()
@@ -1506,22 +1561,7 @@ final class HistoryStoreTests: XCTestCase {
     }
 
     private func sqliteExecute(database: URL, sql: String) throws {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = ["-batch", database.path, sql]
-        process.standardOutput = output
-        process.standardError = output
-        try process.run()
-        process.waitUntilExit()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            throw NSError(
-                domain: "HistoryStoreTests.sqlite3",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: String(decoding: data, as: UTF8.self)]
-            )
-        }
+        _ = try sqliteOutput(database: database, sql: sql, mode: "-batch")
     }
 
     private func setPermissions(_ permissions: Int, at url: URL) throws {
@@ -1661,35 +1701,13 @@ final class HistoryViewModelPagingTests: XCTestCase {
         let store = try CoreDataHistoryStore(storeURL: directory.appendingPathComponent("History.sqlite"))
         let service = HistoryService(store: store, clock: clock)
         let exact = try XCTUnwrap(service.capture(referenceItems: [
-            HistoryReferenceCaptureItem(
-                order: 0,
-                kind: .url,
-                typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                urlString: "http://localhost/exact",
-                metadata: HistoryReferenceMetadata(
-                    displayName: "localhost",
-                    typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                    domain: "localhost",
-                    searchText: "http://localhost/exact"
-                )
-            )
+            makeURLReferenceItem(url: "http://localhost/exact", domain: "localhost")
         ]))
         var typedURLIDs: [UUID] = []
         for index in 0..<500 {
             clock.now = base.addingTimeInterval(TimeInterval(index + 1))
             let entry = try XCTUnwrap(service.capture(referenceItems: [
-                HistoryReferenceCaptureItem(
-                    order: 0,
-                    kind: .url,
-                    typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                    urlString: "https://example.com/localhost/\(index)",
-                    metadata: HistoryReferenceMetadata(
-                        displayName: "example.com",
-                        typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
-                        domain: "example.com",
-                        searchText: "https://example.com/localhost/\(index)"
-                    )
-                )
+                makeURLReferenceItem(url: "https://example.com/localhost/\(index)", domain: "example.com")
             ]))
             typedURLIDs.append(entry.id)
         }
@@ -1728,4 +1746,19 @@ final class HistoryViewModelPagingTests: XCTestCase {
         XCTAssertEqual(viewModel.visibleEntries.map(\.text), ["needle result"])
         store.close()
     }
+}
+
+private func makeURLReferenceItem(url: String, domain: String) -> HistoryReferenceCaptureItem {
+    HistoryReferenceCaptureItem(
+        order: 0,
+        kind: .url,
+        typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
+        urlString: url,
+        metadata: HistoryReferenceMetadata(
+            displayName: domain,
+            typeIdentifier: NSPasteboard.PasteboardType.URL.rawValue,
+            domain: domain,
+            searchText: url
+        )
+    )
 }

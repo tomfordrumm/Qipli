@@ -44,10 +44,8 @@ final class ApplicationShell: NSObject {
     private let stackCollectionStarter: StackCollectionStarter
     private let stackSequentialPasteExecutor: StackSequentialPasteExecutor
     private let pasteboardMonitor: PasteboardMonitor
-    private let shortcutPreferences: ShortcutPreferences
     private let layoutCorrectionSourceCatalog: LayoutCorrectionSourceCatalog
     private let layoutCorrectionPreferences: LayoutCorrectionPreferences
-    private let diagnostics: LocalDiagnostics
     private let layoutCorrectionCoordinator: LayoutCorrectionCoordinator?
     private let correctionInputAdapter: CGEventTapAdapter?
     private var correctionContextObservers: [NSObjectProtocol] = []
@@ -79,9 +77,7 @@ final class ApplicationShell: NSObject {
         copyCommandDispatcher: TaggedCopyCommandDispatching? = nil
     ) {
         self.permissionService = permissionService
-        self.shortcutPreferences = shortcutPreferences
         let diagnostics = LocalDiagnostics()
-        self.diagnostics = diagnostics
         let correctionCatalog = LayoutCorrectionSourceCatalog()
         correctionCatalog.refresh()
         layoutCorrectionSourceCatalog = correctionCatalog
@@ -291,15 +287,9 @@ final class ApplicationShell: NSObject {
         )
         super.init()
 
-        let refreshCorrectionSettings = correctionCatalog.onChange
         correctionCatalog.onChange = { [weak self] in
-            refreshCorrectionSettings?()
-            self?.refreshLayoutCorrectionContext(refreshSources: false)
+            self?.refreshLayoutCorrectionContext()
         }
-        correctionInput?.installCorrectionSettings(
-            enabled: correctionPreferences.settings.isEnabled,
-            trigger: correctionPreferences.settings.trigger
-        )
         correctionInput?.onCorrectionInputInvalidation = { [weak self] in
             // The tap has already cleared invalid word metadata synchronously.
             // A later callback invalidates the cycle/operation only, preserving
@@ -310,9 +300,12 @@ final class ApplicationShell: NSObject {
         correctionInput?.onCorrectionTrigger = { [weak self] in self?.performManualLayoutCorrection() }
         correctionSettingsObservation = correctionPreferences.$settings
             .removeDuplicates()
-            .sink { [weak self] _ in
+            .sink { [weak self] settings in
+                // Published sends before the preference store has committed the new value.
+                self?.correctionInputAdapter?.installCorrectionSettings(
+                    enabled: settings.isEnabled, trigger: settings.trigger
+                )
                 self?.layoutCorrectionCoordinator?.invalidate(reason: .settingsChanged)
-                self?.refreshLayoutCorrectionContext()
             }
 
         onboardingCoordinator = OnboardingCoordinator(
@@ -352,7 +345,8 @@ final class ApplicationShell: NSObject {
                 self?.showOnboardingAgain()
             },
             clearHistory: { [weak self] in
-                await self?.historyViewModel.clearAll() ?? false
+                guard let self else { return false }
+                return await self.stackCaptureCoordinator.clearHistory(monitor: self.pasteboardMonitor)
             }
         )
 
@@ -375,7 +369,8 @@ final class ApplicationShell: NSObject {
             case .history:
                 self?.showHistory()
             case .pasteStack:
-                self?.startPasteStackFromHotKey()
+                guard let self else { return }
+                self.startPasteStack(self.stackCollectionStarter.startFromHotKey)
             }
         }
         inputCoordinator.shouldConsumeEscape = { [weak stackSessionController] in
@@ -401,7 +396,7 @@ final class ApplicationShell: NSObject {
             }
         }
         inputCoordinator.onEscape = { [weak self] in
-            self?.cancelPasteStack()
+            self?.panels.cancelPasteStack()
         }
         inputCoordinator.onFinderCutCommand = { [weak finderCutSessionController] isRepeat in
             finderCutSessionController?.handleCommandX(isRepeat: isRepeat)
@@ -429,7 +424,7 @@ final class ApplicationShell: NSObject {
         observeUpdateAvailability()
         observePermissionChanges()
         refreshInputAvailability()
-        refreshLayoutCorrectionContext()
+        layoutCorrectionSourceCatalog.refresh()
         observeCorrectionContextChanges()
         pasteboardMonitor.start()
         Task { @MainActor [weak self] in
@@ -475,7 +470,6 @@ final class ApplicationShell: NSObject {
         guard statusItem == nil else { return }
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.statusItem = statusItem
-        statusItem.length = NSStatusItem.squareLength
         statusItem.isVisible = true
 
         if let button = statusItem.button {
@@ -544,8 +538,7 @@ final class ApplicationShell: NSObject {
         if status != .ready { layoutCorrectionCoordinator?.invalidate(reason: .listenerInterrupted) }
     }
 
-    private func refreshLayoutCorrectionContext(refreshSources: Bool = true) {
-        if refreshSources { layoutCorrectionSourceCatalog.refresh() }
+    private func refreshLayoutCorrectionContext() {
         let descriptors = layoutCorrectionSourceCatalog.sources
         let currentSource = descriptors.first(where: \.isCurrent)
         let currentID = currentSource?.id
@@ -559,17 +552,12 @@ final class ApplicationShell: NSObject {
             correctionInputAdapter?.correctionLedger.reset(reason: .sourceChanged)
             correctionContextSourceID = currentID
         }
-        correctionInputAdapter?.installCorrectionSettings(
-            enabled: layoutCorrectionPreferences.settings.isEnabled,
-            trigger: layoutCorrectionPreferences.settings.trigger
-        )
         let sources = descriptors.compactMap(\.source)
         layoutCorrectionCoordinator?.sourceContextDidChange(sources: sources, currentSourceID: currentID)
         correctionInputAdapter?.updateCorrectionContext(
             source: currentSource?.source,
             targetPID: nextPID,
-            sourceID: currentID ?? "",
-            enabled: layoutCorrectionPreferences.settings.isEnabled
+            sourceID: currentID ?? ""
         )
     }
 
@@ -607,7 +595,7 @@ final class ApplicationShell: NSObject {
         guard correctionContextObservers.isEmpty else { return }
         let workspaceToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor [weak self] in self?.refreshLayoutCorrectionContext() } }
+        ) { [weak self] _ in Task { @MainActor [weak self] in self?.layoutCorrectionSourceCatalog.refresh() } }
         correctionContextObservers.append(workspaceToken)
         let sourceNotifications = [
             kTISNotifySelectedKeyboardInputSourceChanged,
@@ -616,7 +604,7 @@ final class ApplicationShell: NSObject {
         for name in sourceNotifications {
             let token = DistributedNotificationCenter.default().addObserver(
                 forName: NSNotification.Name(name as String), object: nil, queue: .main
-            ) { [weak self] _ in Task { @MainActor [weak self] in self?.refreshLayoutCorrectionContext() } }
+            ) { [weak self] _ in Task { @MainActor [weak self] in self?.layoutCorrectionSourceCatalog.refresh() } }
             correctionContextObservers.append(token)
         }
     }
@@ -676,13 +664,13 @@ final class ApplicationShell: NSObject {
 
     @objc private func togglePasteStackFromMenu() {
         if stackSessionController.isActive {
-            cancelPasteStack()
+            panels.cancelPasteStack()
         } else {
-            startPasteStackFromMenu()
+            startPasteStack(stackCollectionStarter.startFromMenu)
         }
     }
 
-    private func startPasteStackFromHotKey() {
+    private func startPasteStack(_ start: () -> Void) {
         finderCutSessionController.cancel()
         guard permissionService.refresh() == .granted else {
             showPermissionSettings()
@@ -693,27 +681,7 @@ final class ApplicationShell: NSObject {
             showPermissionSettings()
             return
         }
-        stackCollectionStarter.startFromHotKey()
-        updatePasteStackMenuTitle()
-    }
-
-    private func startPasteStackFromMenu() {
-        finderCutSessionController.cancel()
-        guard permissionService.refresh() == .granted else {
-            showPermissionSettings()
-            return
-        }
-        refreshInputAvailability()
-        guard inputCoordinator.status == .ready else {
-            showPermissionSettings()
-            return
-        }
-        stackCollectionStarter.startFromMenu()
-        updatePasteStackMenuTitle()
-    }
-
-    private func cancelPasteStack() {
-        panels.cancelPasteStack()
+        start()
         updatePasteStackMenuTitle()
     }
 

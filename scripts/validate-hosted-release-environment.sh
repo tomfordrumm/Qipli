@@ -27,7 +27,7 @@ done
     || fail "Developer ID identity must be the full certificate name for the configured Team ID"
 [[ "$QIPLI_NOTARY_KEY_ID" =~ ^[A-Z0-9]{10,}$ ]] \
     || fail "QIPLI_NOTARY_KEY_ID must be an alphanumeric key ID with at least 10 characters"
-[[ "$QIPLI_NOTARY_ISSUER_ID" =~ ^[0-9a-fA-F-]{36}$ ]] \
+[[ "$QIPLI_NOTARY_ISSUER_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] \
     || fail "QIPLI_NOTARY_ISSUER_ID must be an issuer UUID"
 
 validate_base64() {

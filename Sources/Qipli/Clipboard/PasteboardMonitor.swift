@@ -415,6 +415,13 @@ final class PasteboardMonitor {
 
     var currentChangeCount: Int { pasteboard.changeCount }
 
+    func discardPendingReads() {
+        lifecycleGeneration &+= 1
+        typedReadInFlight = false
+        clipboardObservation = nil
+        lastChangeCount = pasteboard.changeCount
+    }
+
     func start(
         interval: TimeInterval = productionInterval,
         tolerance: TimeInterval = productionTolerance
@@ -508,7 +515,13 @@ final class PasteboardMonitor {
                     self.onExternalChange?(typedChange)
                     return
                 }
-                guard let text = self.pasteboard.textValue() else { return }
+                let fallback = self.pasteboard.textValue()
+                guard self.pasteboard.changeCount == currentChangeCount else {
+                    self.clipboardObservation = nil
+                    self.poll()
+                    return
+                }
+                guard let text = fallback else { return }
                 if typedChange == nil,
                    let fingerprint = PasteboardRestoreFingerprint(itemTexts: itemTexts) {
                     self.clipboardObservation = .content(fingerprint)
@@ -524,7 +537,7 @@ final class PasteboardMonitor {
             }
             return
         }
-        guard let text = pasteboard.textValue() else { return }
+        guard let text = pasteboard.textValue(), pasteboard.changeCount == currentChangeCount else { return }
         onExternalText(PasteboardTextChange(changeCount: currentChangeCount, text: text))
     }
 }

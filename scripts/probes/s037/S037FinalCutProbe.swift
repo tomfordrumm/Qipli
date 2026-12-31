@@ -20,7 +20,7 @@ final class S037FinalCutProbe: NSObject, NSApplicationDelegate {
             finish("SKIPPED accessibilityOrTarget=false"); return
         }
         self.target = target; started = DispatchTime.now().uptimeNanoseconds
-        target.activate(options: [.activateIgnoringOtherApps])
+        target.activate(options: [])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Task { await self.run() } }
     }
     private func element(_ pid: pid_t) throws -> AXUIElement {
@@ -38,6 +38,7 @@ final class S037FinalCutProbe: NSObject, NSApplicationDelegate {
     private func run() async {
         guard let target else { return }
         let pid = target.processIdentifier
+        var replacementSent = false
         transport.configurePasteboard(registerSelfWrite: { _ in }, beginCopy: {}, endCopy: {})
         do {
             _ = try element(pid)
@@ -60,10 +61,12 @@ final class S037FinalCutProbe: NSObject, NSApplicationDelegate {
             stage = "paste"
             try await transport.pasteSelection("привет", pid: pid, isFresh: { true })
 #endif
+            replacementSent = true
             try await Task.sleep(nanoseconds: 150_000_000)
             _ = try element(pid)
             await transport.finish()
             stage = "verificationCopy"
+            _ = try await transport.prepare(pid: pid)
             // Re-copy the known synthetic field solely to verify the actual editor result.
             try command(CGKeyCode(kVK_ANSI_A), pid: pid)
             guard try await transport.copySelection(pid: pid, isFresh: { true }) == "привет" else {
@@ -78,7 +81,7 @@ final class S037FinalCutProbe: NSObject, NSApplicationDelegate {
         } catch {
             await transport.finish()
             let reason = (error as? CorrectionAXError).map { DiagnosticReason(ax: $0).rawValue } ?? "unexpected"
-            finish("FAIL stage=\(stage) reason=\(reason) inputMayHaveBeenSent=\(transport.mutationBegan)")
+            finish("FAIL stage=\(stage) reason=\(reason) inputMayHaveBeenSent=\(replacementSent || transport.mutationBegan)")
         }
     }
     private func command(_ key: CGKeyCode, pid: pid_t) throws { try send(key, flags: .maskCommand, pid: pid) }

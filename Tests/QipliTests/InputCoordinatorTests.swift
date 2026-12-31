@@ -191,13 +191,13 @@ final class CGEventTapAdapterClassificationTests: XCTestCase {
         let taggedCopy = try makeKeyEvent(keyCode: CGKeyCode(kVK_ANSI_C), flags: .maskCommand)
         taggedCopy.setIntegerValueField(.eventSourceUserData, value: SyntheticEventMarker.sourceUserData)
 
-        XCTAssertEqual(CGEventTapAdapter.consumedHotKey(type: .keyDown, event: history), .history)
-        XCTAssertEqual(CGEventTapAdapter.consumedHotKey(type: .keyDown, event: stack), .pasteStack)
-        XCTAssertNil(CGEventTapAdapter.consumedHotKey(type: .keyUp, event: history))
-        XCTAssertNil(CGEventTapAdapter.consumedHotKey(type: .keyDown, event: ordinaryPaste))
-        XCTAssertNil(CGEventTapAdapter.consumedHotKey(type: .keyDown, event: modifiedPaste))
-        XCTAssertNil(CGEventTapAdapter.consumedHotKey(type: .keyDown, event: unrelatedHotKey))
-        XCTAssertNil(CGEventTapAdapter.consumedHotKey(type: .keyDown, event: taggedHistory))
+        XCTAssertEqual(CGEventTapAdapter.consumedAction(type: .keyDown, event: history, stackSessionIsActive: false), .hotKey(.history))
+        XCTAssertEqual(CGEventTapAdapter.consumedAction(type: .keyDown, event: stack, stackSessionIsActive: false), .hotKey(.pasteStack))
+        XCTAssertNil(CGEventTapAdapter.consumedAction(type: .keyUp, event: history, stackSessionIsActive: false))
+        XCTAssertNil(CGEventTapAdapter.consumedAction(type: .keyDown, event: ordinaryPaste, stackSessionIsActive: false))
+        XCTAssertNil(CGEventTapAdapter.consumedAction(type: .keyDown, event: modifiedPaste, stackSessionIsActive: false))
+        XCTAssertNil(CGEventTapAdapter.consumedAction(type: .keyDown, event: unrelatedHotKey, stackSessionIsActive: false))
+        XCTAssertNil(CGEventTapAdapter.consumedAction(type: .keyDown, event: taggedHistory, stackSessionIsActive: false))
         XCTAssertNil(CGEventTapAdapter.consumedAction(type: .keyDown, event: taggedCopy, stackSessionIsActive: true))
     }
 
@@ -307,16 +307,16 @@ final class CGEventTapAdapterClassificationTests: XCTestCase {
             reactivationPreviousInterception: { .consumeAndReactivate }
         ))
     }
+}
 
-    private func makeKeyEvent(keyCode: CGKeyCode, flags: CGEventFlags) throws -> CGEvent {
-        let event = try XCTUnwrap(CGEvent(
-            keyboardEventSource: CGEventSource(stateID: .combinedSessionState),
-            virtualKey: keyCode,
-            keyDown: true
-        ))
-        event.flags = flags
-        return event
-    }
+func makeKeyEvent(keyCode: CGKeyCode, flags: CGEventFlags) throws -> CGEvent {
+    let event = try XCTUnwrap(CGEvent(
+        keyboardEventSource: CGEventSource(stateID: .combinedSessionState),
+        virtualKey: keyCode,
+        keyDown: true
+    ))
+    event.flags = flags
+    return event
 }
 
 final class EventTapRecoveryPolicyTests: XCTestCase {

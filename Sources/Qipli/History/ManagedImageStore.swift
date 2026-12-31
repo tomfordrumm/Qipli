@@ -107,10 +107,6 @@ struct ManagedImageAssetManifest: Codable, Equatable, Sendable {
     var representations: [HistoryManagedImageRepresentation] {
         items.flatMap(\.representations)
     }
-
-    var totalBytes: Int {
-        representations.reduce(0) { $0 + $1.metadata.byteCount }
-    }
 }
 
 enum ManagedImageNaming {
@@ -150,10 +146,6 @@ struct ManagedImageAssetItemManifest: Codable, Equatable, Sendable {
         self.id = id
         self.order = order
         self.representations = representations
-    }
-
-    var totalBytes: Int {
-        representations.reduce(0) { $0 + $1.metadata.byteCount }
     }
 }
 
@@ -374,29 +366,18 @@ final class ManagedImageAssetStore: ManagedImageStoring {
         try validate(manifest)
         for representation in manifest.representations {
             let url = try managedURL(for: representation.relativePath)
-            if fileManager.fileExists(atPath: url.path) {
-                try byteCounter.removeFile(at: url)
-            }
+            try byteCounter.removeFile(at: url)
         }
         let occurrenceURL = rootURL.appendingPathComponent("images/\(manifest.occurrenceID.uuidString)")
         if fileManager.fileExists(atPath: occurrenceURL.path),
-           !isSymbolicLink(occurrenceURL),
+           !assetDirectory.isSymbolicLink(occurrenceURL),
            try fileManager.contentsOfDirectory(at: occurrenceURL, includingPropertiesForKeys: nil).isEmpty {
             try fileManager.removeItem(at: occurrenceURL)
         }
     }
 
     func removeAllOwnedAssets() throws {
-        defer { byteCounter.invalidate() }
-        let imagesURL = rootURL.appendingPathComponent("images", isDirectory: true)
-        try ensureManagedDirectory(imagesURL)
-        for url in try fileManager.contentsOfDirectory(at: imagesURL, includingPropertiesForKeys: nil) {
-            guard UUID(uuidString: url.lastPathComponent) != nil,
-                  isDirectory(url),
-                  !isSymbolicLink(url)
-            else { continue }
-            try fileManager.removeItem(at: url)
-        }
+        try cleanupOrphanAssets(knownOccurrenceIDs: [])
         try cleanupTemporaryAssets()
     }
 
@@ -409,8 +390,8 @@ final class ManagedImageAssetStore: ManagedImageStoring {
             isDirectory: true
         )
         guard fileManager.fileExists(atPath: occurrenceURL.path),
-              isDirectory(occurrenceURL),
-              !isSymbolicLink(occurrenceURL)
+              assetDirectory.isDirectory(occurrenceURL),
+              !assetDirectory.isSymbolicLink(occurrenceURL)
         else { return }
         try fileManager.removeItem(at: occurrenceURL)
     }
@@ -421,8 +402,8 @@ final class ManagedImageAssetStore: ManagedImageStoring {
         try ensureManagedDirectory(imagesURL)
         for url in try fileManager.contentsOfDirectory(at: imagesURL, includingPropertiesForKeys: nil) {
             guard let occurrenceID = UUID(uuidString: url.lastPathComponent),
-                  isDirectory(url),
-                  !isSymbolicLink(url),
+                  assetDirectory.isDirectory(url),
+                  !assetDirectory.isSymbolicLink(url),
                   !knownOccurrenceIDs.contains(occurrenceID)
             else { continue }
             try fileManager.removeItem(at: url)
@@ -463,14 +444,4 @@ final class ManagedImageAssetStore: ManagedImageStoring {
         do { try assetDirectory.ensureDirectory(url) }
         catch { throw ManagedImageStoreError.invalidManagedPath }
     }
-
-    private func isDirectory(_ url: URL) -> Bool {
-        assetDirectory.isDirectory(url)
-    }
-
-    private func isSymbolicLink(_ url: URL) -> Bool {
-        assetDirectory.isSymbolicLink(url)
-    }
-
-
 }

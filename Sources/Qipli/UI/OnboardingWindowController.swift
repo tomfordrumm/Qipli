@@ -35,13 +35,11 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     var managedWindow: NSWindow? { window }
-    var currentStep: OnboardingStep { viewModel.step }
 
     func show(mode: OnboardingPresentationMode) {
         activeMode = mode
         viewModel.begin(mode: mode)
-        permissionService.refresh()
-        settingsViewModel.refresh()
+        refresh()
 
         let onboardingWindow = window ?? makeWindow()
         if window == nil {

@@ -410,16 +410,6 @@ struct HistoryPage: Equatable, Sendable {
     let descriptors: [HistoryOccurrenceDescriptor]
     let nextCursor: HistoryPageCursor?
     let hasMore: Bool
-
-    init(
-        descriptors: [HistoryOccurrenceDescriptor],
-        nextCursor: HistoryPageCursor?,
-        hasMore: Bool
-    ) {
-        self.descriptors = descriptors
-        self.nextCursor = nextCursor
-        self.hasMore = hasMore
-    }
 }
 
 /// A single clipboard occurrence. Equal text copied twice remains two entries.

@@ -7,27 +7,26 @@ fail() {
     exit 1
 }
 
-script_dir=$(cd "$(dirname "$0")" && pwd)
-repository_root=$(cd "$script_dir/.." && pwd)
-update_source="$repository_root/Sources/Qipli/Updates"
-info_plist="$repository_root/Sources/Qipli/Resources/Info.plist"
+cd "$(dirname "$0")/.."
+update_source=Sources/Qipli/Updates
+info_plist=Sources/Qipli/Resources/Info.plist
 
-[[ -d "$update_source" ]] || fail "missing isolated Updates module"
-[[ -f "$info_plist" ]] || fail "missing app Info.plist"
-
-for prohibited in HistoryService HistoryStore StackSession Pasteboard NSPasteboard searchQuery preview; do
-    if rg -n --fixed-strings "$prohibited" "$update_source" >/dev/null; then
-        fail "Updates module must not access product payload symbol: $prohibited"
+reject_matches() {
+    local pattern="$1" reason="$2"
+    shift 2
+    if /usr/bin/grep -rE -e "$pattern" "$@" >/dev/null; then
+        fail "$reason"
+    else
+        [[ $? -eq 1 ]] || fail "update privacy scan could not read all inputs"
     fi
-done
+}
 
-if rg -n 'print\(|NSLog\(|os_log|Logger\(' "$update_source" >/dev/null; then
-    fail "Updates module must not add application logging"
-fi
-
-grep -Fq '<key>SUPublicEDKey</key>' "$info_plist" || fail "missing public Sparkle key"
-if rg -n 'QIPLI_SPARKLE_PRIVATE_KEY|PRIVATE KEY' Sources Tests Config Package.swift Qipli.xcodeproj >/dev/null; then
-    fail "private Sparkle key reference crossed into the product or tests"
-fi
+reject_matches 'HistoryService|HistoryStore|StackSession|Pasteboard|searchQuery|preview' \
+    "Updates module must not access product payload symbols" "$update_source"
+reject_matches 'print\(|NSLog\(|os_log|Logger\(' \
+    "Updates module must not add application logging" "$update_source"
+/usr/bin/grep -Fq '<key>SUPublicEDKey</key>' "$info_plist" || fail "missing public Sparkle key"
+reject_matches 'QIPLI_SPARKLE_PRIVATE_KEY|PRIVATE KEY' \
+    "private Sparkle key reference crossed into the product or tests" Sources Tests Config Package.swift Qipli.xcodeproj
 
 echo "Update privacy boundary valid: public metadata only, no product payload access or application logging."

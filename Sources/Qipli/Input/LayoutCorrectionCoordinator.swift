@@ -146,8 +146,10 @@ final class LayoutCorrectionCoordinator {
                             trace(.nativeCopy, .unavailable)
                             throw SelectionCopyError.unavailable
                         }
-                        trace(.wordProof, .started)
                         let metadata = ledger.snapshot(), keys = ledger.recentKeys()
+                        let age = metadata.timestamp > 0 && now >= metadata.timestamp ? now - metadata.timestamp : nil
+                        trace(.wordProof, .started, DiagnosticDetails(wordUnits: metadata.wordUTF16Units,
+                            trailingSpaces: metadata.trailingSpaces, wordAgeMilliseconds: age.map { $0 / 1_000_000 }))
                         // Event class and age of the last buffer loss only; no keys or text.
                         var lossDetails = DiagnosticDetails()
                         if let loss = ledger.lastWordLoss() {
@@ -155,8 +157,7 @@ final class LayoutCorrectionCoordinator {
                             lossDetails.wordResetAgeMilliseconds = loss.ageMilliseconds
                         }
                         if keys.isEmpty {
-                            let expired = now >= metadata.timestamp && metadata.timestamp > 0 &&
-                                now - metadata.timestamp >= CorrectionInputLedger.wordLifetimeNanoseconds
+                            let expired = (age ?? 0) >= CorrectionInputLedger.wordLifetimeNanoseconds
                             trace(.wordProof, ledger.isBlocked() || ledger.isCompositionUncertain() ? .wordBlocked : expired ? .wordExpired : .wordMissing,
                                 lossDetails)
                             throw CorrectionAXError.unavailable
@@ -174,7 +175,8 @@ final class LayoutCorrectionCoordinator {
                     cycle = nil
                 }
                 guard fresh(), let index = next.sourceIDs.firstIndex(of: next.current) else { throw CorrectionAXError.stale }
-                let destination = eligible[(index + 1) % eligible.count]
+                let destinationIndex = (index + 1) % eligible.count
+                let destination = eligible[destinationIndex]
                 let mapped: String
                 if let keys = next.keys {
                     let spaces = String(next.seed.reversed().prefix(while: { $0 == " " }).reversed())
@@ -183,7 +185,8 @@ final class LayoutCorrectionCoordinator {
                 else { mapped = try LayoutCorrectionMapper.map(next.seed, from: eligible,
                     activeSourceID: next.origin, to: destination.id).text }
                 guard mapped != next.inserted else { throw CorrectionMappingError.unchanged }
-                trace(.mapping, .passed)
+                trace(.mapping, .passed, DiagnosticDetails(sourceCount: eligible.count,
+                    sourceIndex: index, destinationIndex: destinationIndex))
                 trace(.replacement, .started)
                 validationStep = .preDispatchValidation
                 // A fresh selection is already selected. A cycle/word replaces the immediately preceding insertion.

@@ -5,7 +5,7 @@ set -euo pipefail
 : "${QIPLI_CODESIGN_LOG:?Set QIPLI_CODESIGN_LOG for the fake codesign fixture}"
 
 target=""
-preserves_entitlements=false
+metadata=none
 has_timestamp=false
 has_runtime=false
 identity=""
@@ -26,14 +26,14 @@ for argument in "$@"; do
     elif [[ "$argument" == "--timestamp" ]]; then
         has_timestamp=true
     fi
-    if [[ "$argument" == "--preserve-metadata=entitlements" ]]; then
-        preserves_entitlements=true
+    if [[ "$argument" == --preserve-metadata=* ]]; then
+        metadata="${argument#*=}"
     fi
 done
 
 printf '%s|%s|%s|%s|%s\n' \
     "$target" \
-    "$preserves_entitlements" \
+    "$metadata" \
     "$has_timestamp" \
     "$has_runtime" \
     "$identity" >> "$QIPLI_CODESIGN_LOG"

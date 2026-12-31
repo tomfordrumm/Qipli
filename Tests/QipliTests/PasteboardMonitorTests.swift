@@ -169,7 +169,7 @@ final class PasteboardMonitorTests: XCTestCase {
 
         pasteboard.setText("timer capture")
         scheduler.fire()
-        XCTAssertEqual(pasteboard.changeCountReadCount, 3)
+        XCTAssertEqual(pasteboard.changeCountReadCount, 4)
         XCTAssertEqual(pasteboard.textValueReadCount, 1)
         XCTAssertEqual(captured.map(\.text), ["timer capture"])
     }
@@ -256,6 +256,45 @@ final class PasteboardMonitorTests: XCTestCase {
         XCTAssertEqual(typedChanges.first?.imageItems.count, 1)
         XCTAssertTrue(textChanges.isEmpty)
         XCTAssertEqual(pasteboard.textValueReadCount, 0)
+    }
+
+    func testDiscardPendingReadsDropsPreClearContentsEvenWithoutAnotherCopy() async {
+        let pasteboard = BlockingTypedPasteboard(changeCount: 1)
+        let started = expectation(description: "typed read started")
+        pasteboard.onFirstReadStarted = { started.fulfill() }
+        let stale = expectation(description: "old read published")
+        stale.isInverted = true
+        let monitor = PasteboardMonitor(
+            pasteboard: pasteboard,
+            onExternalText: { _ in stale.fulfill() },
+            onExternalChange: { _ in stale.fulfill() }
+        )
+        monitor.start(interval: 3_600)
+        defer { monitor.stop() }
+        pasteboard.publishImageChange(marker: 1)
+        monitor.poll()
+        await fulfillment(of: [started], timeout: 1)
+        monitor.discardPendingReads()
+        pasteboard.releaseFirstRead()
+        monitor.poll()
+        await fulfillment(of: [stale], timeout: 0.2)
+    }
+
+    func testFallbackTextReadOvertakenByNewCopyPublishesOnlyLatestCount() async {
+        let pasteboard = FakeTypedPasteboard(changeCount: 1)
+        let received = expectation(description: "latest text received")
+        var counts: [Int] = []
+        let monitor = PasteboardMonitor(
+            pasteboard: pasteboard,
+            onExternalText: { counts.append($0.changeCount); received.fulfill() },
+            onExternalChange: { _ in XCTFail("unexpected typed change") }
+        )
+        monitor.start(interval: 3_600)
+        defer { monitor.stop() }
+        pasteboard.publishOvertakenText()
+        monitor.poll()
+        await fulfillment(of: [received], timeout: 1)
+        XCTAssertEqual(counts, [3])
     }
 
     func testTypedReadDiscardsLivePasteboardContentsWhenASecondChangeOvertakesIt() async {
@@ -752,12 +791,14 @@ final class PasteboardMonitorTests: XCTestCase {
         XCTAssertEqual(Set(capturedCounts).count, 3)
     }
 
-    func testTypedChangeClassifiesWebURLAndFinderFileWithoutReadingFileBytes() throws {
+    func testTypedChangeClassifiesWebURLAndPreservesFinderFile() throws {
         let pasteboard = try requireNamedPasteboard()
-        let sourceURL = FileManager.default.temporaryDirectory.appendingPathComponent("fixture.txt")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceURL = directory.appendingPathComponent("fixture.txt")
         let sourceBytes = Data("source remains outside Qipli".utf8)
         try sourceBytes.write(to: sourceURL)
-        defer { try? FileManager.default.removeItem(at: sourceURL) }
 
         let urlItem = NSPasteboardItem()
         XCTAssertTrue(urlItem.setString("https://example.com/docs?q=1", forType: .URL))
@@ -914,10 +955,6 @@ final class PasteboardMonitorTests: XCTestCase {
         }
     }
 
-    private func unwrapNamedPasteboard(_ pasteboard: NSPasteboard) throws -> NSPasteboard {
-        pasteboard
-    }
-
     private func unwrapNamedPasteboard(_ pasteboard: NSPasteboard?) throws -> NSPasteboard {
         guard let pasteboard else {
             throw XCTSkip("Named pasteboards are unavailable in this test environment")
@@ -926,7 +963,7 @@ final class PasteboardMonitorTests: XCTestCase {
     }
 }
 
-private final class FakePasteboard: PasteboardReading {
+final class FakePasteboard: PasteboardReading {
     private var storedChangeCount: Int
     private(set) var changeCountReadCount = 0
     private(set) var textValueReadCount = 0
@@ -968,7 +1005,18 @@ private final class FakeTypedPasteboard: PasteboardReading, TypedPasteboardReadi
 
     var changeCount: Int { storedChangeCount }
 
+    private var advanceOnTextRead = false
+
+    func publishOvertakenText() {
+        storedChangeCount += 1
+        advanceOnTextRead = true
+    }
+
     func textValue() -> String? {
+        if advanceOnTextRead {
+            storedChangeCount += 1
+            advanceOnTextRead = false
+        }
         textValueReadCount += 1
         return "text fallback"
     }
@@ -1051,7 +1099,7 @@ private final class BlockingTypedPasteboard: PasteboardReading, TypedPasteboardR
 }
 
 @MainActor
-private final class FakePasteboardPollScheduler: PasteboardPollScheduling {
+final class FakePasteboardPollScheduler: PasteboardPollScheduling {
     private var activeAction: (@MainActor () -> Void)?
     private var generation = 0
     private(set) var scheduleCount = 0
@@ -1104,10 +1152,6 @@ struct PasteboardRepresentationInventory: Equatable, Sendable {
 /// A payload-free probe for deciding the future typed allowlist. It reads only
 /// item/type shape; it never asks NSPasteboard for a value or emits one.
 enum PasteboardPlatformProbe {
-    static func inventory(for pasteboard: NSPasteboard) -> PasteboardRepresentationInventory {
-        inventory(for: pasteboard.pasteboardItems ?? [])
-    }
-
     static func inventory(for items: [NSPasteboardItem]) -> PasteboardRepresentationInventory {
         var counts: [String: Int] = [:]
         for item in items {

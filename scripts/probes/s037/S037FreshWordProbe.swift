@@ -689,14 +689,14 @@ enum S037FreshWordProbe {
             let staleGeneration = ledger.generation &- 1
             ledger.accept(CaretSample(
                 generation: staleGeneration,
-                location: 99,
+                location: 0,
                 length: 0,
                 pid: getpid(),
                 identity: targetIdentity ?? 0,
                 sourceID: previousSource,
                 sampledAt: ProcessInfo.processInfo.systemUptime
             ))
-            let staleDiscarded = ledger.staleSamples == 1 && ledger.latestSample?.location == 0
+            let staleDiscarded = ledger.staleSamples == 1 && ledger.latestSample?.location == 99
             ledger.invalidate()
             let generationInvalidated = ledger.invalid
             ledger = Ledger()
@@ -861,7 +861,7 @@ enum S037FreshWordProbe {
                     guard shouldVerify, let range, let snapshot else { return }
                     self.append("freshWordManual=METADATA_PASS; preInputBaseline=true; wordUnits=6; spaces=3; standaloneLeftOptionRelease=true; payloadRead=false")
                     let triggerRevision = self.manualGate.sampleRevision
-                    self.manualAXQueue.async {
+                    self.manualAXQueue.async { [self] in
                         let (accepted, errorCode) = S037ManualAXWorker.selectBoundedSixUnitRange(snapshot, range: range, sourceID: sourceID) {
                             self.manualGate.isCurrentTrigger(triggerRevision)
                         }
@@ -1034,11 +1034,6 @@ enum S037FreshWordProbe {
             var range = CFRange(location: 0, length: 0)
             guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range) else { return nil }
             return range
-        }
-
-        private static func rangeValue(_ range: CFRange) -> AXValue? {
-            var mutableRange = range
-            return AXValueCreate(.cfRange, &mutableRange)
         }
 
         private static func attribute(_ name: CFString, from element: AXUIElement) -> CFTypeRef? {

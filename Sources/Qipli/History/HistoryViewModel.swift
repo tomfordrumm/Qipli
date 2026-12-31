@@ -27,7 +27,6 @@ final class HistoryViewModel: ObservableObject {
     @Published private(set) var searchFocusRequestID = 0
     @Published private(set) var isSearchInProgress = false
     @Published private(set) var isLoadingMore = false
-    var thumbnailDataByEntryID: [UUID: Data] { thumbnailCache.values }
     @Published private(set) var thumbnailUpdateRevisionsByEntryID: [UUID: Int] = [:]
     @Published private(set) var captureNotice: String?
     @Published private(set) var deletionNotice: String?
@@ -129,7 +128,7 @@ final class HistoryViewModel: ObservableObject {
         guard hasLoadedSnapshot, state != .error else { return }
 
         if removedExpiredEntries || wasFiltered || wasFavorites || hasUnpublishedSnapshotChanges || !hasCurrentUnfilteredState {
-            if wasFiltered || wasFavorites {
+            if wasFiltered || wasFavorites || (loadedDescriptors.isEmpty && hasMorePages) {
                 schedulePagedSearch(selectFirstResult: true, debounce: false)
             } else {
                 publish(descriptors: loadedDescriptors, selectFirstResult: true)
@@ -176,11 +175,12 @@ final class HistoryViewModel: ObservableObject {
             await pageTask?.value
             return
         }
-        guard hasLoadedSnapshot,
-              hasMorePages,
-              !isLoadingMore,
-              let cursor = pageCursor
-        else { return }
+        guard hasLoadedSnapshot, hasMorePages else { return }
+        guard let cursor = pageCursor else {
+            schedulePagedSearch(selectFirstResult: true, debounce: false)
+            await waitForPendingSearch()
+            return
+        }
 
         let generation = pagingGeneration
         let requestedQuery = query
@@ -265,7 +265,8 @@ final class HistoryViewModel: ObservableObject {
     /// committed to a paste action. The shelf itself receives descriptors.
     func entryForPaste(id: UUID) async -> Result<HistoryEntry, HistoryPasteFailure> {
         do {
-            guard let entry = try await service.entry(id: id) else {
+            guard let entry = try await service.entry(id: id),
+                  entry.isFavorite || entry.activityAt > now().addingTimeInterval(-HistoryService.retention) else {
                 return .failure(.entryUnavailable)
             }
             return .success(entry)
@@ -293,15 +294,14 @@ final class HistoryViewModel: ObservableObject {
         await service.isStackPayloadLeaseValid(lease)
     }
 
-    func clearPasteFailure() {
-        pasteFailure = nil
-    }
-
     func setFavorite(id: UUID, isFavorite: Bool) async {
         favoriteFailure = nil
         do {
             try await service.setFavorite(id: id, isFavorite: isFavorite)
-            guard let index = loadedDescriptors.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = loadedDescriptors.firstIndex(where: { $0.id == id }) else {
+                await refreshRecentHistory()
+                return
+            }
             let previous = loadedDescriptors[index]
             let updated = HistoryOccurrenceDescriptor(
                 id: previous.id,
@@ -313,28 +313,26 @@ final class HistoryViewModel: ObservableObject {
                 imageMetadata: previous.imageMetadata,
                 referenceMetadata: previous.referenceMetadata
             )
-            if mode == .favorites, !isFavorite {
+            let expired = !isFavorite && previous.activityAt <= now().addingTimeInterval(-HistoryService.retention)
+            if expired || (mode == .favorites && !isFavorite) {
+                pagingGeneration &+= 1
+                if expired { removeThumbnail(for: id) }
                 let selectedBefore = selectedEntryID
                 loadedDescriptors.remove(at: index)
-                if hasMorePages {
-                    let previousSearchRank = pageCursor?.searchRank
-                    pageCursor = loadedDescriptors.last.map {
-                        HistoryPageCursor(
-                            activityAt: $0.activityAt,
-                            id: $0.id,
-                            searchRank: $0.searchRank ?? previousSearchRank
-                        )
-                    }
-                }
+                updatePageCursor()
                 publish(descriptors: loadedDescriptors, selectFirstResult: false)
                 if selectedBefore == id {
                     selectedEntryID = loadedDescriptors.first?.id
                 }
-                if hasMorePages { await loadMore() }
+                if hasMorePages {
+                    await pageTask?.value
+                    await loadMore()
+                }
             } else {
                 loadedDescriptors[index] = updated
                 publish(descriptors: loadedDescriptors, selectFirstResult: false)
             }
+            await refreshRecentHistory()
         } catch {
             favoriteFailure = HistoryFavoriteFailure(
                 entryID: id,
@@ -360,6 +358,27 @@ final class HistoryViewModel: ObservableObject {
         isPasteInProgress = false
     }
 
+    @discardableResult
+    private func reloadReferenceDescriptor(id: UUID) async -> Bool {
+        guard loadedDescriptors.contains(where: { $0.id == id && !$0.referenceMetadata.isEmpty }),
+              let entry = try? await service.entry(id: id),
+              let index = loadedDescriptors.firstIndex(where: { $0.id == id }) else { return false }
+        let current = loadedDescriptors[index]
+        let updated = HistoryDisplayMetadata(entry: entry).descriptor(
+            id: id, activityAt: current.activityAt, rank: current.searchRank, isFavorite: current.isFavorite
+        )
+        guard current != updated else { return false }
+        loadedDescriptors[index] = updated
+        return true
+    }
+
+    func refreshReferenceMetadata(id: UUID) async {
+        if await reloadReferenceDescriptor(id: id) {
+            publish(descriptors: loadedDescriptors, selectFirstResult: false)
+        }
+        await refreshRecentHistory()
+    }
+
     /// Paste dispatch already succeeded when this is called. A recency persistence
     /// failure is intentionally non-fatal: it must not report a false paste failure
     /// or cause a second dispatch. The durable snapshot is updated immediately,
@@ -369,6 +388,7 @@ final class HistoryViewModel: ObservableObject {
         pagingGeneration &+= 1
         do {
             let activityAt = try await service.markUsed(id: id)
+            await reloadReferenceDescriptor(id: id)
             guard let index = loadedDescriptors.firstIndex(where: { $0.id == id }) else {
                 await refreshRecentHistory()
                 return
@@ -388,16 +408,7 @@ final class HistoryViewModel: ObservableObject {
                 ?? loadedDescriptors.endIndex
             loadedDescriptors.insert(updated, at: insertionIndex)
 
-            if hasMorePages {
-                let previousSearchRank = pageCursor?.searchRank
-                pageCursor = loadedDescriptors.last.map {
-                    HistoryPageCursor(
-                        activityAt: $0.activityAt,
-                        id: $0.id,
-                        searchRank: $0.searchRank ?? previousSearchRank
-                    )
-                }
-            }
+            updatePageCursor()
             hasUnpublishedSnapshotChanges = true
             await refreshRecentHistory()
         } catch {
@@ -449,15 +460,6 @@ final class HistoryViewModel: ObservableObject {
             }
             return nil
         }
-    }
-
-    @discardableResult
-    func recordExternalCapture(_ capture: HistoryCapture) async -> HistoryEntry? {
-        await recordExternalCaptureResult(capture)?.entry
-    }
-
-    func requestThumbnail(for entry: HistoryEntry) {
-        requestThumbnail(forEntryID: entry.id, isImage: entry.isImageEntry)
     }
 
     /// Starts thumbnail work for an image that is already owned by an active
@@ -523,16 +525,7 @@ final class HistoryViewModel: ObservableObject {
             removeThumbnail(for: id)
             loadedDescriptors.removeAll { $0.id == id }
 
-            if hasMorePages {
-                let previousSearchRank = pageCursor?.searchRank
-                pageCursor = loadedDescriptors.last.map {
-                    HistoryPageCursor(
-                        activityAt: $0.activityAt,
-                        id: $0.id,
-                        searchRank: $0.searchRank ?? previousSearchRank
-                    )
-                }
-            }
+            updatePageCursor()
             publish(descriptors: loadedDescriptors, selectFirstResult: false)
             if hasMorePages {
                 if isLoadingMore {
@@ -559,20 +552,15 @@ final class HistoryViewModel: ObservableObject {
         }
     }
 
-    func delete(_ entry: HistoryEntry) async {
-        await delete(id: entry.id)
-    }
-
     @discardableResult
-    func clearAll() async -> Bool {
-        pagingGeneration &+= 1
+    func clearAll(after pendingCaptures: Task<Void, Never>? = nil) async -> Bool {
         onClearAllWillStart?()
+        await pendingCaptures?.value
+        pagingGeneration &+= 1
         deletionNotice = nil
         do {
             try await service.clearAll()
-            invalidateThumbnailTasks()
-            thumbnailCache.removeAll()
-            thumbnailUpdateRevisionsByEntryID = [:]
+            releaseThumbnailCache()
             loadedDescriptors = []
             pageCursor = nil
             hasMorePages = false
@@ -670,7 +658,6 @@ final class HistoryViewModel: ObservableObject {
     }
 
     private var hasCurrentUnfilteredState: Bool {
-        guard !hasUnpublishedSnapshotChanges else { return false }
         return switch state {
         case let .list(descriptors):
             !loadedDescriptors.isEmpty && descriptors.count == loadedDescriptors.count
@@ -686,20 +673,20 @@ final class HistoryViewModel: ObservableObject {
         guard hasLoadedSnapshot else { return false }
         let cutoff = now().addingTimeInterval(-HistoryService.retention)
         let expiredIDs = loadedDescriptors.filter { !$0.isFavorite && $0.activityAt <= cutoff }.map(\.id)
-        let previousCount = loadedDescriptors.count
+        guard !expiredIDs.isEmpty else { return false }
+        pagingGeneration &+= 1
         loadedDescriptors.removeAll { !$0.isFavorite && $0.activityAt <= cutoff }
         for id in expiredIDs { removeThumbnail(for: id) }
-        if loadedDescriptors.count != previousCount, hasMorePages {
-            let previousSearchRank = pageCursor?.searchRank
-            pageCursor = loadedDescriptors.last.map {
-                HistoryPageCursor(
-                    activityAt: $0.activityAt,
-                    id: $0.id,
-                    searchRank: $0.searchRank ?? previousSearchRank
-                )
-            }
+        updatePageCursor()
+        return true
+    }
+
+    private func updatePageCursor() {
+        guard hasMorePages else { return }
+        let previousSearchRank = pageCursor?.searchRank
+        pageCursor = loadedDescriptors.last.map {
+            HistoryPageCursor(activityAt: $0.activityAt, id: $0.id, searchRank: $0.searchRank ?? previousSearchRank)
         }
-        return loadedDescriptors.count != previousCount
     }
 
     private func removeThumbnail(for entryID: UUID) {

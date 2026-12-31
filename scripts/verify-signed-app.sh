@@ -13,41 +13,9 @@ fail() {
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 
-mode=""
-team_id=""
-pre_notarization=false
-app_path=""
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --mode)
-            [[ $# -ge 2 ]] || { usage; exit 2; }
-            mode="$2"
-            shift 2
-            ;;
-        --team-id)
-            [[ $# -ge 2 ]] || { usage; exit 2; }
-            team_id="$2"
-            shift 2
-            ;;
-        --pre-notarization)
-            pre_notarization=true
-            shift
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --*)
-            fail "unknown option: $1"
-            ;;
-        *)
-            [[ -z "$app_path" ]] || fail "only one app path is supported"
-            app_path="$1"
-            shift
-            ;;
-    esac
-done
+source "$script_dir/lib/packaging.sh"
+parse_verification_options app "$@"
+app_path="$artifact_path"
 
 [[ "$mode" == "local" || "$mode" == "release" ]] || fail "--mode must be local or release"
 [[ -n "$team_id" ]] || fail "--team-id is required"

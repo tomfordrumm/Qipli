@@ -15,7 +15,6 @@ struct FinderCutSelection: Equatable, Sendable {
 
     var isEmpty: Bool { urls.isEmpty }
     var count: Int { urls.count }
-    var displayNames: [String] { urls.map { $0.lastPathComponent } }
 }
 
 struct FinderCutContext: Equatable, Sendable {
@@ -189,7 +188,7 @@ final class FinderCutInputGate {
         case idle
         case ready
         case dispatching
-        case handedOff
+        case repeatsOnly
     }
 
     private let lock = NSLock()
@@ -202,7 +201,7 @@ final class FinderCutInputGate {
             // The event tap reserves the first paste synchronously and posts
             // the tagged move on the main actor. AX refreshes may run in that
             // gap, but must not reopen the gate for a second paste.
-            if phase != .dispatching, phase != .handedOff {
+            if phase != .dispatching {
                 phase = .ready
             }
             self.destinationIsValid = phase == .ready && destinationIsValid
@@ -226,8 +225,11 @@ final class FinderCutInputGate {
         lock.lock()
         defer { lock.unlock() }
         guard phase != .idle else { return .passThrough }
-        if phase == .dispatching || phase == .handedOff {
-            return .consume
+        if phase == .dispatching { return .consume }
+        if phase == .repeatsOnly {
+            if isRepeat { return .consume }
+            phase = .idle
+            return .passThrough
         }
         guard !isRepeat, destinationIsValid else { return .passThrough }
         phase = .dispatching
@@ -236,7 +238,7 @@ final class FinderCutInputGate {
 
     func blockPasteRepeatsAfterDispatch() {
         lock.lock()
-        phase = .handedOff
+        phase = .repeatsOnly
         destinationIsValid = false
         lock.unlock()
     }
@@ -321,7 +323,6 @@ final class FinderCutSessionController: ObservableObject {
         return true
     }
 
-    var itemNames: [String] { state.selection?.displayNames ?? [] }
     var itemCount: Int { state.selection?.count ?? 0 }
 
     var statusTitle: String {
@@ -357,11 +358,11 @@ final class FinderCutSessionController: ObservableObject {
     /// Accessibility reads from the event-tap callback.
     func handleCommandX(isRepeat: Bool) {
         guard !isRepeat else { return }
+        guard let selection = contextProvider.currentContext()?.sourceSelection else { return }
         guard !stackIsActive() else {
             recordStackConflict()
             return
         }
-        guard let selection = contextProvider.currentContext()?.sourceSelection else { return }
         prepare(selection: selection)
     }
 
@@ -416,7 +417,6 @@ final class FinderCutSessionController: ObservableObject {
                   sameFiles(pasteboard.fileURLs(), as: selection.urls),
                   currentFinderSelectionMatches(selection)
             else {
-                pendingCopyAttempt = nil
                 cancel(keepLateCopySuppression: false)
                 return false
             }
@@ -444,9 +444,9 @@ final class FinderCutSessionController: ObservableObject {
         lateCopySuppressions.removeAll { $0.baselineChangeCount + 1 <= changeCount }
 
         switch state {
-        case .ready, .preparing:
+        case .ready, .preparing, .handedOff:
             cancel(keepLateCopySuppression: false)
-        case .idle, .handedOff, .blockedByPasteStack, .failed:
+        case .idle, .blockedByPasteStack, .failed:
             break
         }
         return false
@@ -488,14 +488,16 @@ final class FinderCutSessionController: ObservableObject {
             return
         }
         cancelTimers()
-        inputGate.blockPasteRepeatsAfterDispatch()
         state = .handedOff(selection)
         let currentGeneration = generation
         let dismissal = DispatchWorkItem { [weak self] in
             guard let self, self.generation == currentGeneration,
                   case .handedOff = self.state else { return }
-            // Hide the acknowledgement, retaining the one-shot input guard.
-            // Dispatch is not evidence that Finder completed the move.
+            // Keep suppressing a held key, but let the next fresh paste through.
+            self.readyPasteboardChangeCount = nil
+            self.admittedDestinationContext = nil
+            self.inputGate.blockPasteRepeatsAfterDispatch()
+            self.state = .idle
             self.hidePanel()
         }
         dismissalWorkItem = dismissal
@@ -548,8 +550,6 @@ final class FinderCutSessionController: ObservableObject {
 
     private func currentFinderSelectionMatches(_ selection: FinderCutSelection) -> Bool {
         guard let context = contextProvider.currentContext(),
-              context.applicationBundleIdentifier == SystemFinderContextProvider.finderBundleIdentifier,
-              !context.isTextField,
               context.sourceSelection != nil
         else { return false }
         return sameFiles(context.selectedFileURLs, as: selection.urls)

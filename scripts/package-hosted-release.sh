@@ -65,6 +65,4 @@ printf '%s\n' "$signing_identities" \
 
 QIPLI_SIGNING_KEYCHAIN="$keychain_path" \
 QIPLI_NOTARY_KEY_PATH="$notary_key_path" \
-QIPLI_NOTARY_KEY_ID="$QIPLI_NOTARY_KEY_ID" \
-QIPLI_NOTARY_ISSUER_ID="$QIPLI_NOTARY_ISSUER_ID" \
 "$script_dir/package-release.sh"

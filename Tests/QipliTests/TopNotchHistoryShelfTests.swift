@@ -23,27 +23,32 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         }
     }
 
-    func testDisconnectedPreferredDisplayIsRejectedBeforePlacement() {
-        XCTAssertNil(
-            TopNotchDisplaySelection.resolvedPreferredDisplayID(
-                preferredDisplayID: CGDirectDisplayID(42),
-                availableDisplayIDs: [CGDirectDisplayID(1), CGDirectDisplayID(2)]
+    func testPreferredScreenUsesLiveDisplayOrCurrentFallback() {
+        final class Screen {
+            let id: CGDirectDisplayID?
+            init(_ id: CGDirectDisplayID?) { self.id = id }
+        }
+        let current = Screen(1)
+        let connected = Screen(2)
+        let unidentified = Screen(nil)
+        func resolve(_ preferred: Screen?) -> Screen? {
+            TopNotchDisplaySelection.connectedScreen(
+                preferred: preferred, screens: [connected, unidentified],
+                displayID: { $0.id }, fallback: { current }
             )
-        )
-        XCTAssertEqual(
-            TopNotchDisplaySelection.resolvedPreferredDisplayID(
-                preferredDisplayID: CGDirectDisplayID(2),
-                availableDisplayIDs: [CGDirectDisplayID(1), CGDirectDisplayID(2)]
-            ),
-            CGDirectDisplayID(2)
-        )
+        }
+
+        XCTAssertTrue(resolve(nil) === current)
+        XCTAssertTrue(resolve(Screen(42)) === current)
+        XCTAssertTrue(resolve(Screen(2)) === connected)
+        XCTAssertTrue(resolve(unidentified) === unidentified)
+        XCTAssertTrue(resolve(Screen(nil)) === current)
     }
 
     func testCameraSafePlacementKeepsStableTopAnchorAndFitsVisibleWidth() {
         let frame = TopNotchHistoryGeometry.frame(
             screenFrame: NSRect(x: 0, y: 0, width: 1_512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1_512, height: 950),
-            safeAreaInsets: NSEdgeInsets(top: 37, left: 0, bottom: 0, right: 0),
             auxiliaryTopLeftArea: NSRect(x: 0, y: 945, width: 586, height: 37),
             auxiliaryTopRightArea: NSRect(x: 926, y: 945, width: 586, height: 37)
         )
@@ -58,7 +63,6 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         let frame = TopNotchHistoryGeometry.frame(
             screenFrame: NSRect(x: 1_920, y: 78, width: 1_312, height: 848),
             visibleFrame: NSRect(x: 1_920, y: 78, width: 1_312, height: 824),
-            safeAreaInsets: NSEdgeInsets(top: 24, left: 0, bottom: 0, right: 0),
             auxiliaryTopLeftArea: NSRect(x: 1_920, y: 902, width: 586, height: 24),
             auxiliaryTopRightArea: NSRect(x: 2_646, y: 902, width: 586, height: 24)
         )
@@ -226,15 +230,18 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         model.pointerEntered()
         model.updateGeometry(changedGeometry)
 
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        await drainPresentationWork()
 
         XCTAssertEqual(model.state, .compact)
         model.pointerEntered()
-        XCTAssertEqual(model.state, .compact)
+        await drainPresentationWork()
+        XCTAssertEqual(model.state, .expanding)
+        model.finishExpansion(token: model.generation)
+        XCTAssertEqual(model.state, .expanded)
     }
 
     @MainActor
-    func testMouseInteractionHoldPreventsCollapseUntilRelease() {
+    func testMouseInteractionHoldPreventsCollapseUntilRelease() async {
         let model = PasteStackPresentationModel()
         let geometry = PasteStackCompactGeometry.make(
             screenFrame: NSRect(x: 0, y: 0, width: 1_000, height: 800),
@@ -248,18 +255,27 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         model.beginInteractionHold()
         model.pointerExited()
         model.requestCollapse()
+        await drainPresentationWork()
         XCTAssertEqual(model.state, .expanded)
 
         model.endInteractionHold()
 
-        XCTAssertEqual(model.state, .expanded)
+        await drainPresentationWork()
+        XCTAssertEqual(model.state, .collapsing)
+        model.finishCollapse(token: model.generation)
+        XCTAssertEqual(model.state, .compact)
+    }
+
+    private func drainPresentationWork() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 
     func testNotchlessPlacementAnchorsToPhysicalScreenTop() {
         let frame = TopNotchHistoryGeometry.frame(
             screenFrame: NSRect(x: 100, y: 40, width: 1_000, height: 800),
-            visibleFrame: NSRect(x: 100, y: 40, width: 1_000, height: 760),
-            safeAreaInsets: NSEdgeInsets()
+            visibleFrame: NSRect(x: 100, y: 40, width: 1_000, height: 760)
         )
 
         XCTAssertEqual(frame.maxY, 840, accuracy: 0.001)
@@ -272,7 +288,6 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         let frame = TopNotchHistoryGeometry.frame(
             screenFrame: NSRect(x: -200, y: 0, width: 400, height: 300),
             visibleFrame: NSRect(x: -200, y: 0, width: 400, height: 280),
-            safeAreaInsets: NSEdgeInsets(top: 20, left: 0, bottom: 0, right: 0),
             panelSize: NSSize(width: 960, height: 276)
         )
 
@@ -403,7 +418,9 @@ final class TopNotchHistoryShelfTests: XCTestCase {
             isFavorite: true
         )
 
-        let descriptor = TopNotchHistoryCardDescriptor.make(entry: entry)
+        let descriptor = TopNotchHistoryCardDescriptor.make(
+            descriptor: HistoryDisplayMetadata(entry: entry).descriptor(id: entry.id, activityAt: entry.activityAt)
+        )
 
         XCTAssertEqual(descriptor.kind, .text)
         XCTAssertTrue(descriptor.isFavorite)
@@ -488,9 +505,7 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         let secondID = UUID()
         let unchanged = TopNotchHistoryCollectionReconciler.plan(
             force: false,
-            lastRevision: 7,
             lastIDs: [firstID, secondID],
-            snapshotRevision: 7,
             ids: [firstID, secondID],
             thumbnailUpdateRevisionsByEntryID: [:],
             lastThumbnailUpdateRevisionsByEntryID: [:],
@@ -503,9 +518,7 @@ final class TopNotchHistoryShelfTests: XCTestCase {
 
         let targeted = TopNotchHistoryCollectionReconciler.plan(
             force: false,
-            lastRevision: 7,
             lastIDs: [firstID, secondID],
-            snapshotRevision: 7,
             ids: [firstID, secondID],
             thumbnailUpdateRevisionsByEntryID: [secondID: 3],
             lastThumbnailUpdateRevisionsByEntryID: [secondID: 2],
@@ -519,27 +532,13 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         XCTAssertEqual(
             TopNotchHistoryCollectionReconciler.plan(
                 force: false,
-                lastRevision: 7,
                 lastIDs: [firstID, secondID],
-                snapshotRevision: 7,
                 ids: [firstID, secondID],
                 thumbnailUpdateRevisionsByEntryID: [secondID: 4],
                 lastThumbnailUpdateRevisionsByEntryID: [secondID: 3],
                 visibleEntryIDs: [firstID]
             ),
             TopNotchHistoryCollectionApplyPlan(reloadData: false, thumbnailEntryIDs: [])
-        )
-        XCTAssertTrue(
-            TopNotchHistoryCollectionReconciler.plan(
-                force: false,
-                lastRevision: 7,
-                lastIDs: [firstID, secondID],
-                snapshotRevision: 8,
-                ids: [firstID, secondID],
-                thumbnailUpdateRevisionsByEntryID: [firstID: 4, secondID: 5],
-                lastThumbnailUpdateRevisionsByEntryID: [firstID: 3, secondID: 4],
-                visibleEntryIDs: [firstID, secondID]
-            ).reloadData
         )
     }
 
@@ -564,9 +563,7 @@ final class TopNotchHistoryShelfTests: XCTestCase {
 
         let plan = TopNotchHistoryCollectionReconciler.plan(
             force: false,
-            lastRevision: 1,
             lastIDs: [id],
-            snapshotRevision: 2,
             ids: [id],
             thumbnailUpdateRevisionsByEntryID: [:],
             lastThumbnailUpdateRevisionsByEntryID: [:],
@@ -595,34 +592,26 @@ final class TopNotchHistoryShelfTests: XCTestCase {
         ))
     }
 
-    func testDeleteAdmissionRequiresExactShiftBackspaceAndAllowsFilteredSearch() {
+    func testDeleteAdmissionRequiresExactShiftBackspaceInFocusedHistorySearchWithSelection() {
         let id = UUID()
-        let accepted = HistoryDeleteKeyAdmission.selectedEntryID(
-            for: HistoryDeleteKeyEvent(key: .backspace, hasOnlyShiftModifier: true, isRepeat: false),
-            isEventInHistoryWindow: true,
-            isSearchFocused: true,
-            query: "localhost",
-            selectedEntryID: id
-        )
-        XCTAssertEqual(accepted, id)
-
-        for event in [
-            HistoryDeleteKeyEvent(key: .backspace, hasOnlyShiftModifier: false, isRepeat: false),
-            HistoryDeleteKeyEvent(key: .backspace, hasOnlyShiftModifier: true, isRepeat: true),
-            HistoryDeleteKeyEvent(key: .forwardDelete, hasOnlyShiftModifier: true, isRepeat: false),
-            HistoryDeleteKeyEvent(key: .backspace, hasOnlyShiftModifier: true, isRepeat: false)
-        ] {
-            let result = HistoryDeleteKeyAdmission.selectedEntryID(
-                for: event,
-                isEventInHistoryWindow: event.key == .backspace,
-                isSearchFocused: event.key != .forwardDelete,
-                query: "",
-                selectedEntryID: event.key == .backspace && !event.isRepeat && event.hasOnlyShiftModifier ? id : nil
+        func admitted(
+            _ selection: UUID?, key: HistoryDeletePhysicalKey = .backspace, shiftOnly: Bool = true,
+            isRepeat: Bool = false, inHistory: Bool = true, focused: Bool = true
+        ) -> UUID? {
+            HistoryDeleteKeyAdmission.selectedEntryID(
+                for: HistoryDeleteKeyEvent(key: key, hasOnlyShiftModifier: shiftOnly, isRepeat: isRepeat),
+                isEventInHistoryWindow: inHistory, isSearchFocused: focused, selectedEntryID: selection
             )
-            if event.key != .backspace || !event.hasOnlyShiftModifier || event.isRepeat {
-                XCTAssertNil(result)
-            }
         }
+
+        XCTAssertEqual(admitted(id), id)
+        XCTAssertNil(admitted(nil))
+        XCTAssertNil(admitted(id, key: .forwardDelete))
+        XCTAssertNil(admitted(id, key: .other))
+        XCTAssertNil(admitted(id, shiftOnly: false))
+        XCTAssertNil(admitted(id, isRepeat: true))
+        XCTAssertNil(admitted(id, inHistory: false))
+        XCTAssertNil(admitted(id, focused: false))
     }
 }
 
@@ -724,6 +713,48 @@ final class LayoutCorrectionNoticeTests: XCTestCase {
 
 @MainActor
 final class PanelEdgePresentationTests: XCTestCase {
+    func testStackDragMovesExactOccurrenceOnEachAxisUntilTraversalStarts() throws {
+        let session = StackSession(captureAfterChangeCount: 0)
+        let ids = (0..<3).map { _ in
+            session.append(historyEntry: HistoryEntry(id: UUID(), text: "duplicate", activityAt: Date())).id
+        }
+        let executor = PasteStackPanelIntentExecutor(
+            occurrences: { session.occurrences },
+            canAdjustTraversal: { session.canAdjustTraversal },
+            setTraversalDirection: session.setTraversalDirection,
+            reorder: session.reorder,
+            schedule: { $0() }
+        )
+        let horizontal = try XCTUnwrap(PasteStackOrdering.drag(
+            from: 0, translation: CGSize(width: 460, height: 10), isVertical: false
+        ))
+        executor.execute(horizontal)
+        XCTAssertEqual(session.occurrences.map(\.id), [ids[1], ids[2], ids[0]])
+        let vertical = try XCTUnwrap(PasteStackOrdering.drag(
+            from: 2, translation: CGSize(width: 10, height: -330), isVertical: true
+        ))
+        executor.execute(vertical)
+        XCTAssertEqual(session.occurrences.map(\.id), ids)
+        XCTAssertNil(PasteStackOrdering.drag(from: 1, translation: CGSize(width: 10, height: 200), isVertical: false))
+
+        XCTAssertTrue(session.markTraversalStarted())
+        executor.execute(horizontal)
+        XCTAssertEqual(session.occurrences.map(\.id), ids)
+    }
+
+    func testHorizontalStackDirectionAndMoveActionsMatchTheArrows() {
+        let direct = PasteStackDirectionToggleConfiguration.resolve(direction: .direct, isVertical: false)
+        XCTAssertEqual(direct.iconSystemName, "arrow.right")
+        XCTAssertEqual(direct.accessibilityValue, "Left to right")
+        XCTAssertEqual(direct.accessibilityHint, "Switches to right to left")
+        let reverse = PasteStackDirectionToggleConfiguration.resolve(direction: direct.nextDirection, isVertical: false)
+        XCTAssertEqual(reverse.iconSystemName, "arrow.left")
+        XCTAssertEqual(reverse.accessibilityValue, "Right to left")
+        XCTAssertEqual(reverse.accessibilityHint, "Switches to left to right")
+        XCTAssertEqual(PasteStackPanelAccessibility.moveActionLabel(direction: .up, isVertical: false), "Move Left")
+        XCTAssertEqual(PasteStackPanelAccessibility.moveActionLabel(direction: .down, isVertical: false), "Move Right")
+    }
+
     func testSharedPreferenceDefaultsPersistsAndRecoversUnknownValue() throws {
         let suite = "Qipli.PanelEdgeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -840,6 +871,39 @@ final class PanelEdgePresentationTests: XCTestCase {
         layout.updateItemSize(viewport: scroll.contentSize)
         layout.prepare()
         XCTAssertEqual(layout.itemSize.width, 220)
+    }
+
+    func testSameIDFileChangesRefreshVisibleAndAccessibleText() throws {
+        let id = UUID()
+        let bridge = TopNotchHistoryInteractionBridge()
+        let layout = TopNotchHistoryLayoutModel()
+        func fixture(_ detail: String) -> HistoryEdgeCollectionFixture {
+            let card = TopNotchHistoryCardDescriptor(
+                id: id, isFavorite: false, kind: .file, title: "File", detail: detail,
+                accessibilityLabel: "File: \(detail)"
+            )
+            return HistoryEdgeCollectionFixture(layout: layout, cards: [card], imageData: Data(), bridge: bridge)
+        }
+
+        let host = NSHostingView(rootView: fixture("Original"))
+        let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 720, height: 296))
+        window.orderFrontRegardless()
+        host.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(descendants(of: host).compactMap { $0 as? HistoryCardsScrollView }.first)
+        let collection = try XCTUnwrap(scroll.documentView as? NSCollectionView)
+        let item = try XCTUnwrap(collection.item(at: IndexPath(item: 0, section: 0)))
+        let label = try XCTUnwrap(item.view.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertEqual(label.stringValue, "Original")
+        for detail in ["Renamed", "Unavailable: Renamed"] {
+            host.rootView = fixture(detail)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(label.stringValue, detail)
+            XCTAssertEqual(item.view.accessibilityLabel(), "File: \(detail)")
+        }
     }
 
     func testHistoryCardFramesAndContentsSurviveEveryEdgeTransition() throws {
@@ -1028,7 +1092,7 @@ private struct HistoryEdgeCollectionFixture: View {
         VStack {
             Text("History").frame(height: 50)
             TopNotchHistoryCollectionView(
-                cards: cards, snapshotRevision: 1, thumbnailUpdateRevisionsByEntryID: [:],
+                cards: cards, thumbnailUpdateRevisionsByEntryID: [:],
                 selectedEntryID: cards[0].id, interactionBridge: bridge,
                 thumbnailData: { _ in imageData }, requestThumbnail: { _ in },
                 selectEntry: { _ in }, pasteEntry: { _, _ in }, toggleFavorite: { _, _ in },

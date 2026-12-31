@@ -84,6 +84,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
         var selectionEmpty: Bool? { selection.map { $0.length == 0 } }
     }
     private var focus: Focus?
+    private var copiedRange: CFRange?
     private let pasteboard: NSPasteboard
     private var registerSelfWrite: ((Int) -> Void)?
     private var beginCopyObservation: (() -> Void)?
@@ -114,7 +115,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     func setTrace(_ trace: CorrectionDiagnosticTrace?) { self.trace = trace }
 
     func prepare(pid: pid_t) async throws -> Bool? {
-        mutationBegan = false; pendingPaste = nil
+        mutationBegan = false; pendingPaste = nil; copiedRange = nil
         try check(pid: pid, isFresh: { true }, step: .admission)
         // A single metadata preflight on the AX worker. No text reads or settable checks.
         let diagnosticTrace = trace, client = axClient
@@ -184,7 +185,13 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     }
 
     func copySelection(pid: pid_t, isFresh: () -> Bool) async throws -> String? {
-        try await verifyFocus(pid: pid, isFresh: isFresh)
+        copiedRange = nil
+        let before = try await verifyFocus(pid: pid, isFresh: isFresh)
+        // A fresh selection must still be the one admitted at preflight.
+        // Replay starts at a caret and intentionally selects the preceding word.
+        if let admitted = focus?.selection, admitted.length > 0 {
+            try verifySelection(before, equals: admitted)
+        }
         try check(pid: pid, isFresh: isFresh)
         guard let registerSelfWrite, let beginCopyObservation, let endCopyObservation else { throw CorrectionAXError.unavailable }
         let transaction = try lease ?? CorrectionClipboardLease(pasteboard: pasteboard,
@@ -208,7 +215,10 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
                 throw CorrectionAXError.stale
             }
             if let text = accepted {
-                try await verifyFocus(pid: pid, isFresh: isFresh)
+                let after = try await verifyFocus(pid: pid, isFresh: isFresh)
+                // Copy works without AX ranges. When observable, the selection must stay put.
+                if let before { try verifySelection(after, equals: before) }
+                copiedRange = after
                 trace?(.nativeCopy, .passed)
                 return text
             }
@@ -224,7 +234,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
     }
 
     func pasteSelection(_ text: String, pid: pid_t, isFresh: () -> Bool) async throws {
-        try await pasteSelection(text, pid: pid, requiredRange: nil, isFresh: isFresh)
+        try await pasteSelection(text, pid: pid, requiredRange: copiedRange, isFresh: isFresh)
     }
 
     /// `requiredRange` is the selection that native Copy proved; it must not move before Paste.
@@ -344,10 +354,10 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
             DiagnosticDetails(step: .selectedText, check: .expectedTextMatches, matches: matches))
         guard matches else { throw CorrectionAXError.verification }
         if replayMethod == .paste {
-            try await pasteSelection(text, pid: pid, requiredRange: settled, isFresh: isFresh)
+            try await pasteSelection(text, pid: pid, requiredRange: settled ?? copiedRange, isFresh: isFresh)
         } else {
             let selection = try await verifyFocus(pid: pid, isFresh: isFresh)
-            if let settled { try verifySelection(selection, equals: settled) }
+            if let required = settled ?? copiedRange { try verifySelection(selection, equals: required) }
             guard lease?.isOwned() == true else { throw CorrectionAXError.stale }
             for pair in chunks {
                 try check(pid: pid, isFresh: isFresh)
@@ -421,7 +431,7 @@ final class NativeLayoutCorrectionTransport: LayoutCorrectionTransport {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { continuation.resume() }
             }
         }
-        lease?.restore(); lease = nil; focus = nil; trace = nil; pasteDispatched = false; pendingPaste = nil
+        lease?.restore(); lease = nil; focus = nil; copiedRange = nil; trace = nil; pasteDispatched = false; pendingPaste = nil
     }
 
     @discardableResult
